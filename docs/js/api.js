@@ -23,12 +23,20 @@ export function setGasUrl(url) {
   else localStorage.removeItem(GAS_URL_STORAGE_KEY);
 }
 
+export function isLocalDevHost() {
+  const h = window.location.hostname;
+  return h === 'localhost' || h === '127.0.0.1' || h.startsWith('192.168.') || h.startsWith('10.');
+}
+
 export function isStaticHost() {
   const h = window.location.hostname;
   return h.endsWith('.github.io') || window.location.protocol === 'file:';
 }
 
 export function isGasMode() {
+  if (isLocalDevHost()) {
+    return Boolean((localStorage.getItem(GAS_URL_STORAGE_KEY) || '').trim());
+  }
   return Boolean(getGasUrl()) || isStaticHost();
 }
 
