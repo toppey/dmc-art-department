@@ -1,0 +1,12 @@
+# Runtime data & private uploads (never commit to Git)
+data/
+uploads/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# macOS files & local compiled macOS binary
+.DS_Store
+pdf_render

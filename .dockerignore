@@ -1,0 +1,10 @@
+.git
+.gitignore
+.DS_Store
+__pycache__
+data
+uploads
+pdf_render
+pdf_render.swift
+start.command
+README.md

@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: dmc-art-department
+    runtime: docker
+    plan: starter
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATA_ROOT
+        value: /var/data
+      - key: APP_PASSWORD
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+    disk:
+      name: art-dept-data
+      mountPath: /var/data
+      sizeGB: 1
