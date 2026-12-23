@@ -10,7 +10,8 @@ import {
 } from './utils.js';
 
 function renderOrgHeaderBlock(settings, compact = false) {
-  const logoUrl = settings.org_logo || '/logo.png';
+  const rawLogo = settings.org_logo || './logo.png';
+  const logoUrl = rawLogo === '/logo.png' ? './logo.png' : rawLogo;
   const orgName = (settings.org_name || 'แผนกศิลปกรรม').trim();
   const orgSubtitle = (settings.org_subtitle || '(Art Department)').trim();
   const orgAddress = (settings.org_address || '').trim();

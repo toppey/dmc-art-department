@@ -104,6 +104,73 @@ async function goOverview() {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+function normalizeLogoSrc(url) {
+  if (!url || url === '/logo.png') return './logo.png';
+  return url;
+}
+
+function hydrateDriveImages(rootEl = document) {
+  rootEl.querySelectorAll('img[data-gdrive-src]').forEach(async (img) => {
+    const raw = img.getAttribute('data-gdrive-src');
+    if (!raw || !raw.startsWith('gdrive://')) return;
+    img.removeAttribute('data-gdrive-src');
+    try {
+      const blobUrl = await api.resolveMediaUrl(raw);
+      img.src = blobUrl;
+    } catch {
+      img.alt = 'ไม่สามารถโหลดภาพจาก Google Drive ได้';
+    }
+  });
+}
+
+async function prepareProjectForPrint(project, settings, includeAttachments = true, includeReceipts = false) {
+  const clonedSettings = { ...settings };
+  const logoRaw = normalizeLogoSrc(clonedSettings.org_logo);
+  if (logoRaw.startsWith('gdrive://')) {
+    try {
+      clonedSettings.org_logo = await api.resolveMediaUrl(logoRaw);
+    } catch {
+      clonedSettings.org_logo = './logo.png';
+    }
+  } else {
+    clonedSettings.org_logo = logoRaw;
+  }
+
+  const clonedProject = {
+    ...project,
+    quotation_attachments: (project.quotation_attachments || []).map((a) => ({ ...a })),
+    receipts: (project.receipts || []).map((r) => ({ ...r })),
+  };
+
+  if (includeAttachments && clonedProject.quotation_attachments.length > 0) {
+    const hasGdrive = clonedProject.quotation_attachments.some((a) => String(a.url || '').startsWith('gdrive://'));
+    if (hasGdrive) showToast('กำลังเตรียมหน้าเอกสารแนบจาก Google Drive...', 'info');
+    for (const att of clonedProject.quotation_attachments) {
+      if (String(att.url || '').startsWith('gdrive://')) {
+        try {
+          att.pages = await api.resolveAttachmentPages(att);
+        } catch (err) {
+          showToast(`ไม่สามารถแปลงหน้าไฟล์ ${att.original_name}: ${err.message}`, 'error');
+        }
+      }
+    }
+  }
+
+  if (includeReceipts && clonedProject.receipts.length > 0) {
+    const hasGdriveRec = clonedProject.receipts.some((r) => !isPdfReceipt(r) && String(r.url || '').startsWith('gdrive://'));
+    if (hasGdriveRec) showToast('กำลังโหลดสำเนาใบเสร็จจาก Google Drive...', 'info');
+    for (const rec of clonedProject.receipts) {
+      if (!isPdfReceipt(rec) && String(rec.url || '').startsWith('gdrive://')) {
+        try {
+          rec.url = await api.resolveMediaUrl(rec.url);
+        } catch {}
+      }
+    }
+  }
+
+  return { project: clonedProject, settings: clonedSettings };
+}
+
 // ------------------ Main Render ------------------
 function render() {
   appEl.innerHTML = `
@@ -113,6 +180,7 @@ function render() {
     </main>
   `;
   bindEvents();
+  hydrateDriveImages(appEl);
 }
 
 function renderTopbar() {
@@ -122,14 +190,17 @@ function renderTopbar() {
         `<option value="${fy.year_be}" ${fy.year_be === state.selectedFiscalYear ? 'selected' : ''}>ปีงบประมาณ ${fy.year_be}</option>`
     )
     .join('');
-  const logoUrl = state.settings?.org_logo || '/logo.png';
+  const rawLogo = normalizeLogoSrc(state.settings?.org_logo);
+  const logoAttr = rawLogo.startsWith('gdrive://')
+    ? `src="./logo.png" data-gdrive-src="${esc(rawLogo)}"`
+    : `src="${esc(rawLogo)}"`;
 
   return `
     <header class="topbar">
       <div class="topbar-inner">
         <div class="brand" id="btn-brand-home" role="button" tabindex="0">
           <div class="brand-logo">
-            <img src="${esc(logoUrl)}" alt="DMC Studio" />
+            <img ${logoAttr} alt="DMC Studio" />
           </div>
           <div class="brand-text">
             <div class="brand-title">DMC Studio</div>
@@ -557,7 +628,11 @@ function renderBudgetTab(p) {
                 </div>
                 <div class="attach-actions">
                   <button class="btn btn-outline btn-sm" data-view-attachment="${a.id}">เปิดดู</button>
-                  <a class="btn btn-outline btn-sm" href="${esc(a.url)}" download="${esc(a.original_name)}">⬇️</a>
+                  ${
+                    a.drive_url
+                      ? `<a class="btn btn-outline btn-sm" href="${esc(a.drive_url)}" target="_blank" rel="noopener" title="เปิดใน Google Drive">Drive</a>`
+                      : `<a class="btn btn-outline btn-sm" href="${esc(a.url)}" download="${esc(a.original_name)}">⬇️</a>`
+                  }
                   <button class="btn-ico" data-del-attachment="${a.id}" title="ลบเอกสารแนบ">🗑️</button>
                 </div>
               </div>
@@ -937,7 +1012,9 @@ function renderExpensesTab(p) {
                   ${
                     pdf
                       ? `<div class="pdf-placeholder"><span>PDF</span><small>คลิกเปิดดู</small></div>`
-                      : `<img src="${esc(r.url)}" alt="${esc(r.original_name)}" loading="lazy" />`
+                      : String(r.url || '').startsWith('gdrive://')
+                        ? `<img src="./logo.png" data-gdrive-src="${esc(r.url)}" alt="${esc(r.original_name)}" loading="lazy" />`
+                        : `<img src="${esc(r.url)}" alt="${esc(r.original_name)}" loading="lazy" />`
                   }
                 </div>
                 <div class="receipt-thumb-foot">
@@ -1120,8 +1197,13 @@ function bindEvents() {
   document.getElementById('btn-add-budget-item')?.addEventListener('click', () => openBudgetItemModal(null));
   document.getElementById('btn-pick-from-catalog')?.addEventListener('click', () => openCatalogModal(true));
   document.getElementById('btn-edit-quotation-meta')?.addEventListener('click', openQuotationMetaModal);
-  document.getElementById('btn-print-quotation')?.addEventListener('click', () => {
-    openPrintPreview('ใบเสนอราคา & เอกสารแนบประกอบการนำเสนอ', buildQuotationPages(state.activeProject, state.settings));
+  document.getElementById('btn-print-quotation')?.addEventListener('click', async () => {
+    try {
+      const prepared = await prepareProjectForPrint(state.activeProject, state.settings, true, false);
+      openPrintPreview('ใบเสนอ & เอกสารแนบประกอบการนำเสนอ', buildQuotationPages(prepared.project, prepared.settings));
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
   });
 
   document.querySelectorAll('[data-edit-budget]').forEach((btn) => {
@@ -1240,8 +1322,13 @@ function bindEvents() {
 
   // Tab 3: Expenses & Receipts
   document.getElementById('btn-add-expense')?.addEventListener('click', () => openExpenseModal(null));
-  document.getElementById('btn-print-summary')?.addEventListener('click', () => {
-    openPrintPreview('รายงานสรุปการใช้งบประมาณโครงการ', buildBudgetSummaryPages(state.activeProject, state.settings));
+  document.getElementById('btn-print-summary')?.addEventListener('click', async () => {
+    try {
+      const prepared = await prepareProjectForPrint(state.activeProject, state.settings, false, true);
+      openPrintPreview('รายงานสรุปการใช้งบประมาณโครงการ', buildBudgetSummaryPages(prepared.project, prepared.settings));
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
   });
 
   document.getElementById('expense-cat-filter')?.addEventListener('change', (e) => {
@@ -2009,7 +2096,10 @@ function openAddFiscalYearModal() {
 function openSettingsModal() {
   const s = state.settings || {};
   const net = state.network || {};
-  const logoUrl = s.org_logo || '/logo.png';
+  const logoRaw = normalizeLogoSrc(s.org_logo);
+  const logoPreviewAttr = logoRaw.startsWith('gdrive://')
+    ? `src="./logo.png" data-gdrive-src="${esc(logoRaw)}"`
+    : `src="${esc(logoRaw)}"`;
   const shareUrl = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
     ? (net.lan_url || window.location.origin)
     : window.location.origin;
@@ -2027,7 +2117,7 @@ function openSettingsModal() {
     </div>
 
     <div class="logo-settings-box">
-      <img src="${esc(logoUrl)}" alt="Logo" class="settings-logo-preview" id="settings-logo-preview" />
+      <img ${logoPreviewAttr} alt="Logo" class="settings-logo-preview" id="settings-logo-preview" />
       <div class="logo-settings-info">
         <div class="logo-settings-title">หัวโลโก้หน้าเว็บ &amp; เอกสาร</div>
         <div class="muted-sm">รองรับ PNG, JPG, WebP, SVG</div>
@@ -2089,17 +2179,43 @@ function openSettingsModal() {
     </div>
 
     <div class="settings-divider-box">
-      <div class="settings-sec-title">💾 สำรอง &amp; ย้ายข้อมูลทั้งหมด (ฐานข้อมูล + ใบเสร็จ + เอกสารแนบ)</div>
+      <div class="settings-sec-title">💾 สำรอง &amp; ย้ายข้อมูล</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
-        <a class="btn btn-outline btn-sm" href="/api/backup-zip" download="dmc_art_department_full_backup.zip">⬇️ สำรองทั้งหมด (ZIP)</a>
-        <label class="btn btn-outline btn-sm" style="cursor:pointer">
-          ⬆️ กู้คืน / นำเข้าข้อมูล (ZIP)
-          <input type="file" accept=".zip" class="sr-only" id="restore-zip-input" />
-        </label>
-        <a class="btn btn-outline btn-sm" href="/api/export" download="art_department_backup.json">📄 Export JSON</a>
+        ${
+          api.isGasMode()
+            ? `<button type="button" class="btn btn-outline btn-sm" id="btn-export-json-gas">⬇️ สำรองข้อมูล (JSON)</button>
+               <label class="btn btn-outline btn-sm" style="cursor:pointer">
+                 ⬆️ นำเข้าข้อมูลจาก Mac (JSON)
+                 <input type="file" accept=".json" class="sr-only" id="import-json-input" />
+               </label>`
+            : `<a class="btn btn-outline btn-sm" href="/api/backup-zip" download="dmc_art_department_full_backup.zip">⬇️ สำรองทั้งหมด (ZIP)</a>
+               <label class="btn btn-outline btn-sm" style="cursor:pointer">
+                 ⬆️ กู้คืน / นำเข้าข้อมูล (ZIP)
+                 <input type="file" accept=".zip" class="sr-only" id="restore-zip-input" />
+               </label>
+               <a class="btn btn-outline btn-sm" href="/api/export" download="art_department_backup.json">📄 Export JSON (สำหรับย้ายไป Google Drive)</a>`
+        }
       </div>
-      <p class="muted-sm" style="margin-top:6px">ใช้ไฟล์ ZIP เพื่อย้ายโครงการและใบเสร็จทั้งหมดจากเครื่อง Mac ขึ้น Cloud หรือสำรองเก็บไว้ในเครื่องได้ในคลิกเดียว</p>
+      <p class="muted-sm" style="margin-top:6px">
+        ${
+          api.isGasMode()
+            ? 'ข้อมูลทั้งหมดถูกเก็บใน Google Sheets และไฟล์ใบเสร็จ/PDF อยู่ใน Google Drive ของคุณโดยตรง'
+            : 'สามารถ Export JSON จากเครื่อง Mac แล้วนำไป Import เข้าเว็บ GitHub Pages + Google Drive ได้ในคลิกเดียว'
+        }
+      </p>
     </div>
+
+    ${
+      api.isGasMode()
+        ? `<div class="settings-divider-box">
+            <div class="settings-sec-title">☁️ การเชื่อมต่อ Google Apps Script (Google Drive)</div>
+            <div class="lan-url-row" style="margin-top:8px">
+              <code style="font-size:12px">${esc(api.getGasUrl())}</code>
+              <button type="button" class="btn btn-outline btn-sm" id="btn-change-gas-url">เปลี่ยน URL</button>
+            </div>
+          </div>`
+        : ''
+    }
 
     <div class="form-actions" style="margin-top:14px">
       <button type="button" class="btn btn-outline" id="btn-cancel-modal">ปิดหน้าต่าง</button>
@@ -2107,6 +2223,7 @@ function openSettingsModal() {
   `;
 
   openModal('ตั้งค่าระบบ ความปลอดภัย & สำรองข้อมูล', html, (close) => {
+    hydrateDriveImages(modalRoot);
     document.getElementById('btn-cancel-modal')?.addEventListener('click', close);
     document.getElementById('btn-copy-lan')?.addEventListener('click', async () => {
       try {
@@ -2124,7 +2241,9 @@ function openSettingsModal() {
         const res = await api.uploadLogo(file);
         state.settings.org_logo = res.org_logo;
         const preview = document.getElementById('settings-logo-preview');
-        if (preview) preview.src = res.org_logo;
+        if (preview) {
+          preview.src = res.org_logo.startsWith('gdrive://') ? await api.resolveMediaUrl(res.org_logo) : res.org_logo;
+        }
         render();
         showToast('เปลี่ยนรูปโลโก้เรียบร้อย');
       } catch (err) {
@@ -2164,6 +2283,43 @@ function openSettingsModal() {
         showToast(err.message, 'error');
       }
     });
+    document.getElementById('btn-export-json-gas')?.addEventListener('click', async () => {
+      try {
+        showToast('กำลังเตรียมไฟล์สำรอง JSON...', 'info');
+        const data = await api.exportJson();
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'art_department_backup.json';
+        a.click();
+        showToast('ดาวน์โหลดไฟล์สำรองเรียบร้อย');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+    document.getElementById('import-json-input')?.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      if (!confirm('ยืนยันนำเข้าข้อมูลโครงการและรายการงบจากไฟล์ JSON นี้ลง Google Sheets?')) {
+        e.target.value = '';
+        return;
+      }
+      try {
+        showToast('กำลังนำเข้าข้อมูลลง Google Sheets...', 'info');
+        const txt = await file.text();
+        const parsed = JSON.parse(txt);
+        const res = await api.importJson(parsed);
+        showToast(`นำเข้าข้อมูลสำเร็จ (${res.imported_projects || 0} โครงการ)`);
+        close();
+        await loadOverview();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+    document.getElementById('btn-change-gas-url')?.addEventListener('click', () => {
+      close();
+      renderGasSetupScreen(api.getGasUrl());
+    });
     document.getElementById('restore-zip-input')?.addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
@@ -2184,25 +2340,56 @@ function openSettingsModal() {
   }, 'modal-lg');
 }
 
-function openReceiptLightbox(rec, modalTitle = 'สำเนาใบเสร็จรับเงิน') {
+async function openReceiptLightbox(rec, modalTitle = 'สำเนาใบเสร็จรับเงิน') {
   const pdf = isPdfReceipt(rec);
+  const isGdrive = String(rec.url || '').startsWith('gdrive://');
   const html = `
-    <div class="lightbox-body">
-      ${
-        pdf
-          ? `<iframe src="${esc(rec.url)}" class="lightbox-pdf" title="${esc(rec.original_name)}"></iframe>`
-          : `<img src="${esc(rec.url)}" alt="${esc(rec.original_name)}" class="lightbox-img" />`
-      }
+    <div class="lightbox-body" id="lightbox-body-container">
+      <div class="chart-empty" id="lightbox-loading" style="${isGdrive ? '' : 'display:none'}">กำลังโหลดไฟล์จาก Google Drive...</div>
+      <div id="lightbox-media-slot">
+        ${
+          !isGdrive
+            ? pdf
+              ? `<iframe src="${esc(rec.url)}" class="lightbox-pdf" title="${esc(rec.original_name)}"></iframe>`
+              : `<img src="${esc(rec.url)}" alt="${esc(rec.original_name)}" class="lightbox-img" />`
+            : ''
+        }
+      </div>
       <div class="lightbox-foot">
         <div class="muted-sm">${esc(rec.original_name)} · ${formatFileSize(rec.file_size)}</div>
-        <div style="display:flex;gap:8px">
-          <a href="${esc(rec.url)}" download="${esc(rec.original_name)}" class="btn btn-outline btn-sm">⬇️ ดาวน์โหลด</a>
-          <a href="${esc(rec.url)}" target="_blank" rel="noopener" class="btn btn-primary btn-sm">เปิดแท็บใหม่</a>
+        <div style="display:flex;gap:8px;flex-wrap:wrap" id="lightbox-foot-actions">
+          ${
+            rec.drive_url
+              ? `<a href="${esc(rec.drive_url)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">📂 เปิดใน Google Drive</a>`
+              : ''
+          }
+          <a id="lightbox-dl-link" href="${isGdrive ? '#' : esc(rec.url)}" download="${esc(rec.original_name)}" class="btn btn-outline btn-sm">⬇️ ดาวน์โหลด</a>
+          <a id="lightbox-tab-link" href="${isGdrive ? esc(rec.drive_url || '#') : esc(rec.url)}" target="_blank" rel="noopener" class="btn btn-primary btn-sm">เปิดแท็บใหม่</a>
         </div>
       </div>
     </div>
   `;
-  openModal(modalTitle, html, null, 'modal-xl', true);
+  openModal(modalTitle, html, async () => {
+    if (!isGdrive) return;
+    try {
+      const blobUrl = await api.resolveMediaUrl(rec.url);
+      const loading = document.getElementById('lightbox-loading');
+      const slot = document.getElementById('lightbox-media-slot');
+      const dl = document.getElementById('lightbox-dl-link');
+      const tab = document.getElementById('lightbox-tab-link');
+      if (loading) loading.style.display = 'none';
+      if (slot) {
+        slot.innerHTML = pdf
+          ? `<iframe src="${esc(blobUrl)}" class="lightbox-pdf" title="${esc(rec.original_name)}"></iframe>`
+          : `<img src="${esc(blobUrl)}" alt="${esc(rec.original_name)}" class="lightbox-img" />`;
+      }
+      if (dl) dl.href = blobUrl;
+      if (tab) tab.href = blobUrl;
+    } catch (err) {
+      const loading = document.getElementById('lightbox-loading');
+      if (loading) loading.textContent = 'ไม่สามารถโหลดไฟล์ได้: ' + err.message;
+    }
+  }, 'modal-xl', true);
 }
 
 // ------------------ Reference Price Catalog Modal ------------------
@@ -2543,9 +2730,70 @@ function openPrintPreview(title, pages) {
   updatePrintState();
 }
 
-// ------------------ Login Screen & Boot ------------------
+// ------------------ Google Drive Setup Screen, Login Screen & Boot ------------------
+function renderGasSetupScreen(existingUrl = '') {
+  modalRoot.innerHTML = '';
+  printRoot.innerHTML = '';
+  appEl.innerHTML = `
+    <div class="login-screen">
+      <div class="login-card" style="max-width:480px">
+        <div class="login-logo-wrap">
+          <img src="./logo.png" alt="DMC Studio" class="login-logo" />
+        </div>
+        <h1 class="login-title">เชื่อมต่อ Google Drive</h1>
+        <p class="login-sub">วางลิงก์ Google Apps Script Web App URL (ลงท้ายด้วย /exec) เพื่อเชื่อมฐานข้อมูล Google Sheets และ Google Drive ของคุณ</p>
+
+        <form id="gas-setup-form" class="login-form">
+          <div class="field">
+            <label for="gas-url-input">Google Apps Script Web App URL *</label>
+            <input
+              type="url"
+              id="gas-url-input"
+              class="input"
+              required
+              placeholder="https://script.google.com/macros/s/...../exec"
+              value="${esc(existingUrl)}"
+            />
+          </div>
+          <div id="gas-setup-error" class="login-error" style="display:none"></div>
+          <button type="submit" class="btn btn-primary login-submit-btn" id="gas-setup-btn">
+            ☁️ เชื่อมต่อและเข้าสู่ระบบ
+          </button>
+        </form>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('gas-setup-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const url = (document.getElementById('gas-url-input')?.value || '').trim();
+    const errEl = document.getElementById('gas-setup-error');
+    const btn = document.getElementById('gas-setup-btn');
+    if (!url.startsWith('https://script.google.com/')) {
+      if (errEl) {
+        errEl.textContent = 'URL ต้องขึ้นต้นด้วย https://script.google.com/macros/s/.../exec';
+        errEl.style.display = 'block';
+      }
+      return;
+    }
+    if (errEl) errEl.style.display = 'none';
+    if (btn) btn.disabled = true;
+    api.setGasUrl(url);
+    try {
+      await bootApp();
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err.message || 'ไม่สามารถเชื่อมต่อได้ กรุณาตรวจสอบสิทธิ์ Deploy เป็น "ทุกคน (Anyone)"';
+        errEl.style.display = 'block';
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
 function renderLoginScreen(meta = {}) {
-  const logoUrl = meta.org_logo || '/logo.png';
+  const logoUrl = normalizeLogoSrc(meta.org_logo);
   const orgName = meta.org_name || 'แผนกศิลปกรรม';
   const orgSub = meta.org_subtitle || '(Art Department)';
   modalRoot.innerHTML = '';
@@ -2578,10 +2826,19 @@ function renderLoginScreen(meta = {}) {
           <button type="submit" class="btn btn-primary login-submit-btn" id="login-submit-btn">
             🔓 เข้าสู่ระบบ
           </button>
+          ${
+            api.isGasMode()
+              ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-edit-gas-from-login" style="color:#6b7280;margin-top:2px">⚙️ ตั้งค่าลิงก์ Google Drive ใหม่</button>`
+              : ''
+          }
         </form>
       </div>
     </div>
   `;
+
+  document.getElementById('btn-edit-gas-from-login')?.addEventListener('click', () => {
+    renderGasSetupScreen(api.getGasUrl());
+  });
 
   document.getElementById('login-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -2612,6 +2869,10 @@ function renderLoginScreen(meta = {}) {
 }
 
 async function bootApp() {
+  if (api.needsGasSetup()) {
+    renderGasSetupScreen();
+    return;
+  }
   try {
     const auth = await api.getAuthStatus();
     if (!auth.authenticated) {
@@ -2620,11 +2881,16 @@ async function bootApp() {
     }
     await loadOverview();
   } catch (err) {
+    if (err.needsSetup) {
+      renderGasSetupScreen();
+      return;
+    }
     if (err.authRequired || err.status === 401) {
       renderLoginScreen();
       return;
     }
-    appEl.innerHTML = `<div class="main-container"><div class="card empty-state"><h3>ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้</h3><p>${esc(err.message)}</p></div></div>`;
+    appEl.innerHTML = `<div class="main-container"><div class="card empty-state"><h3>ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้</h3><p>${esc(err.message)}</p>${api.isGasMode() ? '<button class="btn btn-outline" id="btn-retry-gas-setup" style="margin-top:10px">ตั้งค่าลิงก์ Google Drive ใหม่</button>' : ''}</div></div>`;
+    document.getElementById('btn-retry-gas-setup')?.addEventListener('click', () => renderGasSetupScreen(api.getGasUrl()));
   }
 }
 
