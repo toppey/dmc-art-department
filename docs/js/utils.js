@@ -258,3 +258,76 @@ export function organizeQuotationAttachments(items = [], attachments = []) {
 
   return { designs, itemAttachments, refsByItemId };
 }
+
+/**
+ * Determines true receipt completeness based on actual uploaded files
+ * (so expenses without files always show as missing unless explicitly marked as voucher).
+ */
+export function getExpenseReceiptState(exp) {
+  const recs = exp?.receipts || [];
+  if (recs.length > 0) {
+    return {
+      key: 'attached',
+      missing: false,
+      label: `✓ มีใบเสร็จแล้ว (${recs.length} ไฟล์)`,
+      color: '#059669',
+      bg: '#ecfdf5',
+    };
+  }
+  if (exp?.receipt_status === 'voucher') {
+    return {
+      key: 'voucher',
+      missing: false,
+      label: 'ใบสำคัญรับเงิน',
+      color: '#2563eb',
+      bg: '#eff6ff',
+    };
+  }
+  return {
+    key: 'pending',
+    missing: true,
+    label: '⚠️ ยังไม่มีใบเสร็จ',
+    color: '#d97706',
+    bg: '#fffbeb',
+  };
+}
+
+/**
+ * Orders project receipts to match the order of expenses in the summary table,
+ * assigns sequential receipt numbers (1..N), and maps each expense ID to its receipt numbers.
+ */
+export function organizeSummaryReceipts(expenses = [], receipts = []) {
+  const expOrder = new Map();
+  (expenses || []).forEach((e, idx) => expOrder.set(Number(e.id), { idx, exp: e }));
+
+  const orderedReceipts = [...(receipts || [])]
+    .sort((a, b) => {
+      const aEid = a.expense_id ? Number(a.expense_id) : null;
+      const bEid = b.expense_id ? Number(b.expense_id) : null;
+      const aIdx = aEid !== null && expOrder.has(aEid) ? expOrder.get(aEid).idx : Number.MAX_SAFE_INTEGER;
+      const bIdx = bEid !== null && expOrder.has(bEid) ? expOrder.get(bEid).idx : Number.MAX_SAFE_INTEGER;
+      if (aIdx !== bIdx) return aIdx - bIdx;
+      return Number(a.id) - Number(b.id);
+    })
+    .map((r, idx) => {
+      const eid = r.expense_id ? Number(r.expense_id) : null;
+      const linked = eid !== null && expOrder.has(eid) ? expOrder.get(eid) : null;
+      return {
+        ...r,
+        receiptNo: idx + 1,
+        linkedExpense: linked ? linked.exp : null,
+        linkedExpenseIdx: linked ? linked.idx : null,
+      };
+    });
+
+  const refsByExpenseId = new Map();
+  orderedReceipts.forEach((r) => {
+    const eid = r.expense_id ? Number(r.expense_id) : null;
+    if (eid !== null && expOrder.has(eid)) {
+      if (!refsByExpenseId.has(eid)) refsByExpenseId.set(eid, []);
+      refsByExpenseId.get(eid).push(r.receiptNo);
+    }
+  });
+
+  return { orderedReceipts, refsByExpenseId };
+}

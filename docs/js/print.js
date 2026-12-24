@@ -7,8 +7,9 @@ import {
   formatDateThai,
   isPdfReceipt,
   organizeQuotationAttachments,
+  organizeSummaryReceipts,
   thaiBahtText,
-} from './utils.js?v=20261224e';
+} from './utils.js?v=20261225a';
 
 function renderOrgHeaderBlock(settings, compact = false) {
   const rawLogo = settings.org_logo || './logo.png';
@@ -420,6 +421,7 @@ export function buildBudgetSummaryPages(project, settings) {
   const wt = wtObj.label;
   const expenses = project.expenses || [];
   const receipts = project.receipts || [];
+  const { orderedReceipts, refsByExpenseId } = organizeSummaryReceipts(expenses, receipts);
 
   const catRows = (fin.category_summary || [])
     .map((c) => {
@@ -441,6 +443,12 @@ export function buildBudgetSummaryPages(project, settings) {
         .map((e, idx) => {
           const catLabel = CATEGORIES[e.category]?.label || e.category;
           const pm = PAYMENT_METHODS[e.payment_method] || e.payment_method;
+          const recRefs = refsByExpenseId.get(Number(e.id)) || [];
+          const refHtml = recRefs.length
+            ? `<div class="doc-item-attach-ref">ใบเสร็จที่ ${recRefs.join(', ')}</div>`
+            : e.receipt_status === 'voucher'
+              ? `<div class="doc-item-sub">ใบสำคัญรับเงิน</div>`
+              : `<div class="doc-item-missing-ref">ยังไม่มีสำเนาใบเสร็จแนบ</div>`;
           return `
             <tr>
               <td class="c-center">${idx + 1}</td>
@@ -448,6 +456,7 @@ export function buildBudgetSummaryPages(project, settings) {
               <td>
                 <div>${esc(e.description)}</div>
                 <div class="doc-item-sub">${esc(catLabel)}${e.vendor ? ` · ${esc(e.vendor)}` : ''}</div>
+                ${refHtml}
               </td>
               <td>${esc(e.receipt_no || '-')}</td>
               <td>${esc(pm)}</td>
@@ -553,30 +562,36 @@ export function buildBudgetSummaryPages(project, settings) {
     },
   ];
 
-  // Append each receipt (image or rendered PDF pages) full-width on its own selectable A4 page
+  // Append each receipt (image or rendered PDF pages) full-width on its own selectable A4 page, ordered by expense
   let pageNum = 2;
-  receipts.forEach((rec, recIdx) => {
+  orderedReceipts.forEach((rec) => {
     const recPages = rec.pages && rec.pages.length ? rec.pages : !isPdfReceipt(rec) && rec.url ? [rec.url] : [];
-    const title = rec.original_name || `สำเนาใบเสร็จ ${recIdx + 1}`;
+    const tagText = `ใบเสร็จที่ ${rec.receiptNo}`;
+    const linkedTitle = rec.linkedExpense
+      ? `ข้อ ${rec.linkedExpenseIdx + 1}: ${rec.linkedExpense.description}`
+      : rec.original_name || tagText;
+    const metaRight = rec.linkedExpense
+      ? `${formatDateThai(rec.linkedExpense.expense_date)} · ฿${formatBaht(rec.linkedExpense.amount)} · ${project.name}`
+      : `${project.code} · ${project.name}`;
 
     recPages.forEach((imgUrl, idxInRec) => {
-      const sub = recPages.length > 1 ? `หน้า ${idxInRec + 1}/${recPages.length}` : 'สำเนาใบเสร็จ';
+      const sub = recPages.length > 1 ? `หน้า ${idxInRec + 1}/${recPages.length}` : tagText;
       pages.push({
         id: `receipt-${rec.id}-p${idxInRec + 1}`,
-        label: `หน้า ${pageNum}: ${title}${recPages.length > 1 ? ` (${idxInRec + 1}/${recPages.length})` : ''}`,
+        label: `หน้า ${pageNum}: ${tagText} — ${linkedTitle}${recPages.length > 1 ? ` (${idxInRec + 1}/${recPages.length})` : ''}`,
         sublabel: sub,
         html: `
           <div class="a4-sheet a4-sheet-attach">
             <div class="attach-sheet-head">
               <div class="attach-sheet-title">
-                <span class="attach-sheet-tag">สำเนาใบเสร็จที่ ${recIdx + 1}</span>
-                <strong>${esc(title)}</strong>
+                <span class="attach-sheet-tag">${esc(tagText)}</span>
+                <strong>${esc(linkedTitle)}</strong>
                 ${recPages.length > 1 ? `<span class="doc-item-sub">(${sub})</span>` : ''}
               </div>
-              <div class="attach-sheet-meta">${esc(project.code)} · ${esc(project.name)}</div>
+              <div class="attach-sheet-meta">${esc(metaRight)}</div>
             </div>
             <div class="attach-sheet-body">
-              <img src="${esc(imgUrl)}" alt="${esc(title)}" class="attach-sheet-img" />
+              <img src="${esc(imgUrl)}" alt="${esc(linkedTitle)}" class="attach-sheet-img" />
             </div>
           </div>
         `,

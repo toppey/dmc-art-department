@@ -1500,6 +1500,55 @@ body.printing-preview-open {
   border-bottom: 1px solid #f1f5f9;
 }
 
+.expense-row.is-missing-receipt {
+  border-left: 3.5px solid #f59e0b;
+  padding-left: 12px;
+  margin-left: -4px;
+  background: linear-gradient(90deg, #fffbeb 0%, rgba(255, 251, 235, 0) 45%);
+  border-radius: 6px;
+}
+
+.receipt-check-strip {
+  padding: 9px 12px;
+  margin-bottom: 8px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.receipt-check-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.receipt-missing-toggle {
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  color: #b45309;
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+  border-radius: 999px;
+  padding: 4px 11px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.receipt-missing-toggle:hover {
+  background: #fde68a;
+}
+
+.receipt-missing-toggle.active {
+  background: #d97706;
+  color: #fff;
+  border-color: #b45309;
+}
+
 .expense-row:last-child {
   border-bottom: none;
   padding-bottom: 0;
@@ -1578,6 +1627,18 @@ body.printing-preview-open {
   color: var(--accent);
 }
 
+.receipt-upload-chip.is-missing {
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px dashed #f59e0b;
+}
+
+.receipt-upload-chip.is-missing:hover {
+  background: #fef3c7;
+  border-color: #d97706;
+  color: #92400e;
+}
+
 .expense-right {
   text-align: right;
   flex-shrink: 0;
@@ -1604,6 +1665,7 @@ body.printing-preview-open {
 }
 
 .receipt-thumb-media {
+  position: relative;
   height: 132px;
   background: #e5e7eb;
   cursor: pointer;
@@ -1611,6 +1673,29 @@ body.printing-preview-open {
   align-items: center;
   justify-content: center;
   overflow: hidden;
+}
+
+.receipt-num-badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  background: rgba(24, 24, 27, 0.85);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 5px;
+  z-index: 2;
+}
+
+.receipt-thumb-link {
+  font-size: 11px;
+  font-weight: 600;
+  color: #1d4ed8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-bottom: 2px;
 }
 
 .receipt-thumb-media img {
@@ -2851,6 +2936,12 @@ body.printing-preview-open {
   font-weight: 600;
   color: #c2410c;
   margin-top: 3px;
+}
+
+.doc-item-missing-ref {
+  font-size: 11.5px;
+  color: #b45309;
+  margin-top: 2px;
 }
 
 .doc-summary-wrap {

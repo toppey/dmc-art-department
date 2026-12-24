@@ -1,6 +1,6 @@
 import { api } from './api.js?v=20261224e';
 import { renderDonutChart, renderProjectBudgetChart } from './charts.js';
-import { buildBudgetSummaryPages, buildQuotationPages } from './print.js?v=20261224e';
+import { buildBudgetSummaryPages, buildQuotationPages } from './print.js?v=20261225a';
 import {
   CATEGORIES,
   PAYMENT_METHODS,
@@ -13,12 +13,14 @@ import {
   formatBaht,
   formatDateThai,
   formatFileSize,
+  getExpenseReceiptState,
   getUtilizationTone,
   isPdfReceipt,
   organizeQuotationAttachments,
+  organizeSummaryReceipts,
   thaiBahtText,
   todayISO,
-} from './utils.js?v=20261224e';
+} from './utils.js?v=20261225a';
 
 const state = {
   view: 'overview', // 'overview' | 'project'
@@ -40,6 +42,7 @@ const state = {
   activeTab: 'budget', // 'budget' | 'timeline' | 'expenses'
   timelineView: 'gantt', // 'gantt' | 'list'
   expenseCategoryFilter: 'all',
+  expenseReceiptFilter: 'all', // 'all' | 'missing'
 };
 
 const appEl = document.getElementById('app');
@@ -84,6 +87,7 @@ async function openProject(projectId, tab = null) {
     state.view = 'project';
     if (tab) state.activeTab = tab;
     state.expenseCategoryFilter = 'all';
+    state.expenseReceiptFilter = 'all';
     window.scrollTo({ top: 0, behavior: 'smooth' });
     render();
   } catch (err) {
@@ -1026,10 +1030,16 @@ function renderExpensesTab(p) {
   const isOver = fin.remaining < 0;
   const tone = getUtilizationTone(fin.utilization_pct);
   const allExpenses = p.expenses || [];
-  const filteredExpenses =
-    state.expenseCategoryFilter === 'all'
-      ? allExpenses
-      : allExpenses.filter((e) => e.category === state.expenseCategoryFilter);
+  const { orderedReceipts, refsByExpenseId } = organizeSummaryReceipts(allExpenses, p.receipts || []);
+
+  const missingCount = allExpenses.filter((e) => getExpenseReceiptState(e).missing).length;
+  const completeCount = allExpenses.length - missingCount;
+
+  const filteredExpenses = allExpenses.filter((e) => {
+    if (state.expenseCategoryFilter !== 'all' && e.category !== state.expenseCategoryFilter) return false;
+    if (state.expenseReceiptFilter === 'missing' && !getExpenseReceiptState(e).missing) return false;
+    return true;
+  });
 
   const catSummaryRows = (fin.category_summary || [])
     .map((c) => {
@@ -1058,15 +1068,17 @@ function renderExpensesTab(p) {
         .map((e) => {
           const cat = CATEGORIES[e.category] || { label: e.category, color: '#64748b' };
           const pm = PAYMENT_METHODS[e.payment_method] || e.payment_method;
-          const rs = RECEIPT_STATUSES[e.receipt_status] || RECEIPT_STATUSES.pending;
+          const rs = getExpenseReceiptState(e);
           const recs = e.receipts || [];
+          const recRefs = refsByExpenseId.get(Number(e.id)) || [];
           return `
-            <div class="expense-row">
+            <div class="expense-row ${rs.missing ? 'is-missing-receipt' : ''}">
               <div class="expense-main">
                 <div class="expense-head">
                   <span class="expense-date">${formatDateThai(e.expense_date)}</span>
                   <span class="badge-xs" style="color:${cat.color};background:${cat.color}18">${cat.label}</span>
                   <span class="badge-xs" style="color:${rs.color};background:${rs.bg}">${rs.label}</span>
+                  ${recRefs.length ? `<span class="tbl-attach-pill">ใบเสร็จที่ ${recRefs.join(', ')}</span>` : ''}
                   ${e.receipt_no ? `<span class="code-chip-xs">เลขที่ ${esc(e.receipt_no)}</span>` : ''}
                 </div>
                 <div class="expense-desc">${esc(e.description)}</div>
@@ -1086,9 +1098,9 @@ function renderExpensesTab(p) {
                     `
                     )
                     .join('')}
-                  <label class="receipt-upload-chip" title="ถ่ายรูปหรือเลือกไฟล์สำเนาใบเสร็จ">
-                    📷 แนบใบเสร็จ
-                    <input type="file" accept="image/*,.pdf" class="sr-only js-exp-receipt-input" data-expense-id="${e.id}" />
+                  <label class="receipt-upload-chip ${rs.missing ? 'is-missing' : ''}" title="ถ่ายรูปหรือเลือกไฟล์สำเนาใบเสร็จสำหรับรายการนี้">
+                    ${rs.missing ? '📷 + แนบสำเนาใบเสร็จ' : '📷 เพิ่มใบเสร็จ'}
+                    <input type="file" accept="image/*,.pdf" multiple class="sr-only js-exp-receipt-input" data-expense-id="${e.id}" />
                   </label>
                 </div>
               </div>
@@ -1096,7 +1108,7 @@ function renderExpensesTab(p) {
               <div class="expense-right">
                 <div class="expense-amount">฿${formatBaht(e.amount)}</div>
                 <div class="expense-actions">
-                  <button class="btn-ico" data-edit-expense="${e.id}" title="แก้ไข">✏️</button>
+                  <button class="btn-ico" data-edit-expense="${e.id}" title="แก้ไข / แนบใบเสร็จ">✏️</button>
                   <button class="btn-ico" data-del-expense="${e.id}" title="ลบ">🗑️</button>
                 </div>
               </div>
@@ -1104,17 +1116,24 @@ function renderExpensesTab(p) {
           `;
         })
         .join('')
-    : `<div class="empty-cell">ยังไม่มีรายการเบิกจ่ายจริงในหมวดนี้ กด "+ บันทึกรายจ่ายจริง" เพื่อเพิ่มข้อมูล</div>`;
+    : `<div class="empty-cell">${
+        state.expenseReceiptFilter === 'missing'
+          ? '✓ ไม่มีรายการที่ขาดใบเสร็จในหมวดนี้แล้ว'
+          : 'ยังไม่มีรายการเบิกจ่ายจริงในหมวดนี้ กด "+ บันทึกรายจ่ายจริง" เพื่อเพิ่มข้อมูล'
+      }</div>`;
 
-  const allReceipts = p.receipts || [];
-  const receiptGalleryHtml = allReceipts.length
+  const receiptGalleryHtml = orderedReceipts.length
     ? `<div class="receipt-gallery">
-        ${allReceipts
+        ${orderedReceipts
           .map((r) => {
             const pdf = isPdfReceipt(r);
+            const linkLabel = r.linkedExpense
+              ? `🔗 ข้อ ${r.linkedExpenseIdx + 1}: ${r.linkedExpense.description}`
+              : 'ใบเสร็จทั่วไป (ยังไม่ผูกข้อ)';
             return `
               <div class="receipt-thumb-card">
                 <div class="receipt-thumb-media" data-view-receipt="${r.id}">
+                  <span class="receipt-num-badge">ใบเสร็จที่ ${r.receiptNo}</span>
                   ${
                     pdf
                       ? `<div class="pdf-placeholder"><span>PDF</span><small>คลิกเปิดดู</small></div>`
@@ -1124,6 +1143,7 @@ function renderExpensesTab(p) {
                   }
                 </div>
                 <div class="receipt-thumb-foot">
+                  <div class="receipt-thumb-link" title="${esc(linkLabel)}">${esc(linkLabel)}</div>
                   <div class="receipt-thumb-name" title="${esc(r.original_name)}">${esc(r.original_name)}</div>
                   <div class="receipt-thumb-meta">
                     <span>${formatFileSize(r.file_size)}</span>
@@ -1135,13 +1155,31 @@ function renderExpensesTab(p) {
           })
           .join('')}
       </div>`
-    : `<div class="muted-sm" style="padding:14px 0">ยังไม่มีไฟล์สำเนาใบเสร็จแนบในโครงการนี้ (สามารถถ่ายรูปจาก iPhone หรืออัปโหลดภาพ/PDF ได้เลย)</div>`;
+    : `<div class="muted-sm" style="padding:14px 0">ยังไม่มีไฟล์สำเนาใบเสร็จแนบในโครงการนี้ (แนะนำให้กดปุ่ม "📷 แนบสำเนาใบเสร็จ" ที่แต่ละรายการเบิกจ่ายด้านบน เพื่อให้เชื่อมเลขใบเสร็จอัตโนมัติครับ)</div>`;
+
+  const receiptStatusStripHtml =
+    allExpenses.length > 0
+      ? `
+        <div class="receipt-check-strip">
+          <div class="receipt-check-summary">
+            <span>หลักฐานใบเสร็จ: <strong>ครบแล้ว ${completeCount}/${allExpenses.length} รายการ</strong></span>
+            ${
+              missingCount === 0
+                ? `<span class="badge-xs" style="color:#059669;background:#ecfdf5">✓ แนบใบเสร็จครบทุกรายการแล้ว</span>`
+                : `<button type="button" id="btn-filter-missing-receipts" class="receipt-missing-toggle ${state.expenseReceiptFilter === 'missing' ? 'active' : ''}">
+                    ⚠️ ยังไม่มีใบเสร็จ (${missingCount} รายการ)${state.expenseReceiptFilter === 'missing' ? ' · กำลังกรอง ✕' : ' · กดเพื่อกรองดู'}
+                  </button>`
+            }
+          </div>
+        </div>
+      `
+      : '';
 
   return `
     <div class="tab-toolbar">
       <div>
         <h2>บัญชีการใช้งบจริง สำเนาใบเสร็จ &amp; สรุปงบประมาณ</h2>
-        <p class="muted-sm">ติดตามค่าใช้จ่ายจริงเทียบงบประมาณที่เสนอ พร้อมเก็บสำเนาใบเสร็จทุกใบในโครงการ</p>
+        <p class="muted-sm">ติดตามค่าใช้จ่ายจริงเทียบงบประมาณที่เสนอ พร้อมตรวจสอบความครบถ้วนของสำเนาใบเสร็จทุกรายการ</p>
       </div>
       <div class="toolbar-btns">
         <button class="btn btn-dark" id="btn-print-summary">🖨️ ออกรายงานสรุปงบ (PDF)</button>
@@ -1178,7 +1216,7 @@ function renderExpensesTab(p) {
 
     <div class="card" style="margin-bottom:16px">
       <div class="card-head">
-        <h3>รายการเบิกจ่ายจริง (${filteredExpenses.length} รายการ)</h3>
+        <h3>รายการเบิกจ่ายจริง (${filteredExpenses.length}${filteredExpenses.length !== allExpenses.length ? ` / ${allExpenses.length}` : ''} รายการ)</h3>
         <select id="expense-cat-filter" class="input input-sm">
           <option value="all">ทุกหมวดหมู่</option>
           ${Object.entries(CATEGORIES)
@@ -1189,14 +1227,15 @@ function renderExpensesTab(p) {
             .join('')}
         </select>
       </div>
+      ${receiptStatusStripHtml}
       <div class="expense-list">${expenseRows}</div>
     </div>
 
     <div class="card">
       <div class="card-head">
-        <h3>คลังสำเนาใบเสร็จโครงการ (${allReceipts.length} ไฟล์)</h3>
+        <h3>คลังสำเนาใบเสร็จโครงการ (${orderedReceipts.length} ไฟล์)</h3>
         <label class="btn btn-outline btn-sm" style="cursor:pointer">
-          📷 อัปโหลด / ถ่ายรูปใบเสร็จ
+          📷 อัปโหลดใบเสร็จทั่วไป
           <input type="file" accept="image/*,.pdf" multiple class="sr-only" id="project-receipt-upload" />
         </label>
       </div>
@@ -1511,6 +1550,11 @@ function bindEvents() {
     render();
   });
 
+  document.getElementById('btn-filter-missing-receipts')?.addEventListener('click', () => {
+    state.expenseReceiptFilter = state.expenseReceiptFilter === 'missing' ? 'all' : 'missing';
+    render();
+  });
+
   document.querySelectorAll('[data-edit-expense]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = parseInt(btn.dataset.editExpense, 10);
@@ -1535,13 +1579,19 @@ function bindEvents() {
 
   document.querySelectorAll('.js-exp-receipt-input').forEach((input) => {
     input.addEventListener('change', async (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
+      const files = Array.from(e.target.files || []);
+      if (!files.length) return;
       const expId = parseInt(input.dataset.expenseId, 10);
       try {
-        showToast('กำลังอัปโหลดสำเนาใบเสร็จ...', 'info');
-        await api.uploadReceipt(state.activeProject.id, file, expId);
-        showToast('อัปโหลดใบเสร็จเรียบร้อย');
+        showToast(`กำลังอัปโหลดสำเนาใบเสร็จ ${files.length} ไฟล์...`, 'info');
+        for (const f of files) {
+          await api.uploadReceipt(state.activeProject.id, f, expId);
+        }
+        const expObj = (state.activeProject.expenses || []).find((x) => x.id === expId);
+        if (expObj && expObj.receipt_status !== 'attached') {
+          await api.updateExpense(expId, { receipt_status: 'attached' });
+        }
+        showToast('แนบสำเนาใบเสร็จเรียบร้อย');
         await refreshActiveProject();
       } catch (err) {
         showToast(err.message, 'error');
@@ -1578,7 +1628,15 @@ function bindEvents() {
       const rid = parseInt(btn.dataset.delReceipt, 10);
       if (!confirm('ต้องการลบสำเนาใบเสร็จนี้หรือไม่?')) return;
       try {
+        const recObj = (state.activeProject.receipts || []).find((r) => r.id === rid);
         await api.deleteReceipt(rid);
+        if (recObj?.expense_id) {
+          const expObj = (state.activeProject.expenses || []).find((x) => x.id === recObj.expense_id);
+          const remaining = (expObj?.receipts || []).filter((r) => r.id !== rid).length;
+          if (expObj && remaining === 0 && expObj.receipt_status !== 'voucher') {
+            await api.updateExpense(expObj.id, { receipt_status: 'pending' });
+          }
+        }
         showToast('ลบไฟล์ใบเสร็จเรียบร้อย');
         await refreshActiveProject();
       } catch (err) {
@@ -2209,8 +2267,37 @@ function openTaskModal(task) {
 function openExpenseModal(exp) {
   const isEdit = Boolean(exp);
   const p = state.activeProject;
+  const budgetItems = p.budget_items || [];
+  const existingExpDescs = new Set((p.expenses || []).map((x) => (x.description || '').trim().toLowerCase()));
+  const existingRecs = exp?.receipts || [];
+  const initialStatus = isEdit
+    ? existingRecs.length > 0
+      ? 'attached'
+      : exp?.receipt_status === 'voucher'
+        ? 'voucher'
+        : 'pending'
+    : 'pending';
+
   const html = `
     <form id="expense-form" class="form-grid">
+      ${
+        !isEdit && budgetItems.length
+          ? `<div class="field field-full">
+              <label>📋 ดึงรายการจากใบเสนอราคา (ไม่บังคับ — ช่วยกรอกอัตโนมัติ)</label>
+              <select class="input" id="expense-budget-picker">
+                <option value="">— พิมพ์รายการเบิกจ่ายใหม่เอง —</option>
+                ${budgetItems
+                  .map((bi, idx) => {
+                    const est = Number(bi.quantity) * Number(bi.unit_price) + Number(bi.shipping_cost || 0);
+                    const logged = existingExpDescs.has((bi.item_name || '').trim().toLowerCase());
+                    return `<option value="${bi.id}">ข้อ ${idx + 1}: ${esc(bi.item_name)} (เสนอ ฿${formatBaht(est, 0)})${logged ? ' ✓ ลงจ่ายแล้ว' : ''}</option>`;
+                  })
+                  .join('')}
+              </select>
+            </div>`
+          : ''
+      }
+
       <div class="field field-full">
         <label>รายละเอียดค่าใช้จ่าย *</label>
         <input class="input" name="description" required placeholder="เช่น ซื้อไม้อัดยาง 15 มม. และสีรองพื้น" value="${esc(exp?.description || '')}" />
@@ -2262,20 +2349,26 @@ function openExpenseModal(exp) {
       <div class="field">
         <label>สถานะหลักฐานใบเสร็จ</label>
         <select class="input" name="receipt_status">
-          ${Object.entries(RECEIPT_STATUSES)
-            .map(([k, v]) => `<option value="${k}" ${(exp?.receipt_status || 'attached') === k ? 'selected' : ''}>${v.label}</option>`)
-            .join('')}
+          <option value="pending" ${initialStatus === 'pending' ? 'selected' : ''}>รอใบเสร็จ / ยังไม่มีใบเสร็จ</option>
+          <option value="attached" ${initialStatus === 'attached' ? 'selected' : ''}>มีสำเนาใบเสร็จแล้ว (เมื่อแนบไฟล์)</option>
+          <option value="voucher" ${initialStatus === 'voucher' ? 'selected' : ''}>ใบสำคัญรับเงิน (ไม่มีใบเสร็จร้าน)</option>
         </select>
       </div>
 
-      ${
-        !isEdit
-          ? `<div class="field field-full">
-              <label>แนบสำเนาใบเสร็จทันที (รูปถ่ายจากกล้อง iPhone / รูปภาพ / PDF)</label>
-              <input type="file" accept="image/*,.pdf" class="input input-file" id="new-expense-receipt-file" />
-            </div>`
-          : ''
-      }
+      <div class="field field-full item-attach-box">
+        <label>📷 แนบสำเนาใบเสร็จ (รูปถ่ายจากกล้อง iPhone / รูปภาพ / PDF — เลือกได้หลายไฟล์)</label>
+        ${
+          existingRecs.length
+            ? `<div class="item-linked-att-list">
+                ${existingRecs
+                  .map((r) => `<span class="item-linked-att-chip">🧾 ${esc(r.original_name)}</span>`)
+                  .join('')}
+              </div>`
+            : ''
+        }
+        <input type="file" accept="image/*,.pdf" multiple class="input input-file" id="expense-receipt-file-input" />
+        <div class="muted-sm" style="margin-top:4px">เมื่อแนบไฟล์ ระบบจะเปลี่ยนสถานะเป็น "มีใบเสร็จแล้ว" และเรียงหน้าในรายงานสรุปให้อัตโนมัติครับ</div>
+      </div>
 
       <div class="field field-full">
         <label>หมายเหตุ</label>
@@ -2291,9 +2384,28 @@ function openExpenseModal(exp) {
 
   openModal(isEdit ? 'แก้ไขรายการเบิกจ่าย' : 'บันทึกรายจ่ายจริง', html, (close) => {
     document.getElementById('btn-cancel-modal')?.addEventListener('click', close);
-    document.getElementById('expense-form')?.addEventListener('submit', async (e) => {
+    const formEl = document.getElementById('expense-form');
+    document.getElementById('expense-budget-picker')?.addEventListener('change', (e) => {
+      const bid = parseInt(e.target.value, 10);
+      const found = budgetItems.find((b) => b.id === bid);
+      if (!found || !formEl) return;
+      const est = Number(found.quantity) * Number(found.unit_price) + Number(found.shipping_cost || 0);
+      formEl.elements.description.value = found.item_name;
+      formEl.elements.category.value = found.category || '101';
+      formEl.elements.amount.value = est;
+    });
+    formEl?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      const files = Array.from(document.getElementById('expense-receipt-file-input')?.files || []);
+      let receiptStatus = String(fd.get('receipt_status') || 'pending');
+      const hasAnyReceiptFile = files.length > 0 || existingRecs.length > 0;
+      if (files.length > 0) {
+        receiptStatus = 'attached';
+      } else if (!hasAnyReceiptFile && receiptStatus === 'attached') {
+        receiptStatus = 'pending';
+      }
+
       const payload = {
         description: fd.get('description'),
         expense_date: fd.get('expense_date'),
@@ -2303,22 +2415,32 @@ function openExpenseModal(exp) {
         receipt_no: fd.get('receipt_no'),
         payment_method: fd.get('payment_method'),
         payer_name: fd.get('payer_name'),
-        receipt_status: fd.get('receipt_status'),
+        receipt_status: receiptStatus,
         notes: fd.get('notes'),
       };
       try {
+        let targetExpId = exp?.id;
         if (isEdit) {
           await api.updateExpense(exp.id, payload);
-          showToast('แก้ไขรายการจ่ายเรียบร้อย');
         } else {
           const created = await api.addExpense(p.id, payload);
-          const fileInput = document.getElementById('new-expense-receipt-file');
-          const file = fileInput?.files?.[0];
-          if (file) {
-            await api.uploadReceipt(p.id, file, created.id);
-          }
-          showToast(file ? 'บันทึกรายจ่ายพร้อมแนบใบเสร็จเรียบร้อย' : 'บันทึกรายจ่ายเรียบร้อย');
+          targetExpId = created?.id;
         }
+        if (files.length > 0 && targetExpId) {
+          showToast(`กำลังอัปโหลดสำเนาใบเสร็จ ${files.length} ไฟล์...`, 'info');
+          for (const f of files) {
+            await api.uploadReceipt(p.id, f, targetExpId);
+          }
+        }
+        showToast(
+          files.length > 0
+            ? isEdit
+              ? 'แก้ไขรายการและแนบใบเสร็จเรียบร้อย'
+              : 'บันทึกรายจ่ายพร้อมแนบใบเสร็จเรียบร้อย'
+            : isEdit
+              ? 'แก้ไขรายการจ่ายเรียบร้อย'
+              : 'บันทึกรายจ่ายเรียบร้อย'
+        );
         close();
         await refreshActiveProject();
       } catch (err) {
