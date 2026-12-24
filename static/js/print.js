@@ -375,7 +375,7 @@ export function buildBudgetSummaryPages(project, settings) {
   const wtObj = WORK_TYPES[project.work_type] || WORK_TYPES.set_fabrication;
   const wt = wtObj.label;
   const expenses = project.expenses || [];
-  const imageReceipts = (project.receipts || []).filter((r) => !isPdfReceipt(r));
+  const receipts = project.receipts || [];
 
   const catRows = (fin.category_summary || [])
     .map((c) => {
@@ -416,11 +416,9 @@ export function buildBudgetSummaryPages(project, settings) {
 
   const isOver = fin.remaining < 0;
   const objectiveText = (project.objective || project.description || '-').trim() || '-';
-  const preparerName = (project.owner_name || project.quotation_preparer || settings.default_preparer || 'กุณฑล สีสาม').trim();
-  const approverName = (project.quotation_approver || settings.default_approver || 'พระอนรรฆ สุขชโย').trim();
 
   const summaryHtml = `
-    <div class="a4-sheet a4-sheet-flex">
+    <div class="a4-sheet">
       <div class="doc-body-main">
         <div class="doc-header">
           ${renderOrgHeaderBlock(settings, false)}
@@ -499,8 +497,6 @@ export function buildBudgetSummaryPages(project, settings) {
           </div>
         </div>
       </div>
-
-      ${renderSignaturePair('ผู้สรุปบัญชีโครงการ', preparerName, 'ผู้อนุมัติ', approverName)}
     </div>
   `;
 
@@ -513,36 +509,37 @@ export function buildBudgetSummaryPages(project, settings) {
     },
   ];
 
-  if (imageReceipts.length > 0) {
-    pages.push({
-      id: 'summary-receipts',
-      label: `หน้า 2: สำเนาใบเสร็จแนบ (${imageReceipts.length} รูป)`,
-      sublabel: 'สำเนาใบเสร็จ',
-      html: `
-        <div class="a4-sheet">
-          <div class="attach-sheet-head">
-            <div class="attach-sheet-title">
-              <span class="attach-sheet-tag">สำเนาใบเสร็จ</span>
-              <strong>สำเนาใบเสร็จรับเงินประกอบโครงการ (${imageReceipts.length} ไฟล์)</strong>
+  // Append each receipt (image or rendered PDF pages) full-width on its own selectable A4 page
+  let pageNum = 2;
+  receipts.forEach((rec, recIdx) => {
+    const recPages = rec.pages && rec.pages.length ? rec.pages : !isPdfReceipt(rec) && rec.url ? [rec.url] : [];
+    const title = rec.original_name || `สำเนาใบเสร็จ ${recIdx + 1}`;
+
+    recPages.forEach((imgUrl, idxInRec) => {
+      const sub = recPages.length > 1 ? `หน้า ${idxInRec + 1}/${recPages.length}` : 'สำเนาใบเสร็จ';
+      pages.push({
+        id: `receipt-${rec.id}-p${idxInRec + 1}`,
+        label: `หน้า ${pageNum}: ${title}${recPages.length > 1 ? ` (${idxInRec + 1}/${recPages.length})` : ''}`,
+        sublabel: sub,
+        html: `
+          <div class="a4-sheet a4-sheet-attach">
+            <div class="attach-sheet-head">
+              <div class="attach-sheet-title">
+                <span class="attach-sheet-tag">สำเนาใบเสร็จที่ ${recIdx + 1}</span>
+                <strong>${esc(title)}</strong>
+                ${recPages.length > 1 ? `<span class="doc-item-sub">(${sub})</span>` : ''}
+              </div>
+              <div class="attach-sheet-meta">${esc(project.code)} · ${esc(project.name)}</div>
             </div>
-            <div class="attach-sheet-meta">${esc(project.name)}</div>
+            <div class="attach-sheet-body">
+              <img src="${esc(imgUrl)}" alt="${esc(title)}" class="attach-sheet-img" />
+            </div>
           </div>
-          <div class="doc-receipts-grid" style="margin-top:14px">
-            ${imageReceipts
-              .map(
-                (r) => `
-                <div class="doc-receipt-card">
-                  <img src="${esc(r.url)}" alt="${esc(r.original_name)}" />
-                  <div class="doc-receipt-cap">${esc(r.original_name)}</div>
-                </div>
-              `
-              )
-              .join('')}
-          </div>
-        </div>
-      `,
+        `,
+      });
+      pageNum += 1;
     });
-  }
+  });
 
   return pages;
 }

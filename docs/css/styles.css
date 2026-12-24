@@ -2238,18 +2238,18 @@ body.printing-preview-open {
 .attach-sheet-body {
   flex: 1;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   overflow: hidden;
 }
 
 .attach-sheet-img {
+  width: 100%;
   max-width: 100%;
   max-height: 245mm;
-  width: auto;
   height: auto;
   object-fit: contain;
-  border: 1px solid #e5e7eb;
+  display: block;
 }
 
 /* Multi-Page Print Selector Bar */

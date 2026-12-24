@@ -1,6 +1,6 @@
 import { api } from './api.js';
 import { renderDonutChart, renderProjectBudgetChart } from './charts.js';
-import { buildBudgetSummaryPages, buildQuotationPages } from './print.js';
+import { buildBudgetSummaryPages, buildQuotationPages } from './print.js?v=20261224d';
 import {
   CATEGORIES,
   PAYMENT_METHODS,
@@ -157,13 +157,19 @@ async function prepareProjectForPrint(project, settings, includeAttachments = tr
   }
 
   if (includeReceipts && clonedProject.receipts.length > 0) {
-    const hasGdriveRec = clonedProject.receipts.some((r) => !isPdfReceipt(r) && String(r.url || '').startsWith('gdrive://'));
+    const hasGdriveRec = clonedProject.receipts.some((r) => String(r.url || '').startsWith('gdrive://'));
     if (hasGdriveRec) showToast('กำลังโหลดสำเนาใบเสร็จจาก Google Drive...', 'info');
     for (const rec of clonedProject.receipts) {
-      if (!isPdfReceipt(rec) && String(rec.url || '').startsWith('gdrive://')) {
+      if (String(rec.url || '').startsWith('gdrive://')) {
         try {
-          rec.url = await api.resolveMediaUrl(rec.url);
-        } catch {}
+          if (isPdfReceipt(rec)) {
+            rec.pages = await api.resolveAttachmentPages(rec);
+          } else {
+            rec.url = await api.resolveMediaUrl(rec.url);
+          }
+        } catch (err) {
+          showToast(`ไม่สามารถโหลดสำเนาใบเสร็จ ${rec.original_name}: ${err.message}`, 'error');
+        }
       }
     }
   }
