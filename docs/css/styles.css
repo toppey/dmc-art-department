@@ -741,13 +741,62 @@ body.printing-preview-open {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  transition: transform 0.15s, box-shadow 0.15s, border-color 0.15s;
+  transition: transform 0.15s, box-shadow 0.15s, border-color 0.15s, background 0.15s;
 }
 
 .project-card:hover {
   transform: translateY(-2px);
   box-shadow: var(--shadow-md);
   border-color: #cbd5e1;
+}
+
+.project-card.pcard-active {
+  background: #ffffff;
+  border-color: #e2e8f0;
+  border-top: 3.5px solid var(--accent);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+}
+
+.project-card.pcard-active:hover {
+  border-color: #fdba74;
+  border-top-color: var(--accent);
+  box-shadow: 0 10px 24px rgba(234, 88, 12, 0.1);
+}
+
+.project-card.pcard-completed {
+  background: linear-gradient(180deg, #f3fbf6 0%, #e8f7ee 100%);
+  border-color: #bbf7d0;
+  border-top: 3.5px solid #10b981;
+  box-shadow: 0 1px 4px rgba(16, 185, 129, 0.08);
+}
+
+.project-card.pcard-completed:hover {
+  border-color: #86efac;
+  border-top-color: #059669;
+  box-shadow: 0 8px 20px rgba(16, 185, 129, 0.13);
+}
+
+.project-card.pcard-completed .code-chip {
+  background: rgba(255, 255, 255, 0.8);
+  color: #166534;
+  border: 1px solid #bbf7d0;
+}
+
+.project-card.pcard-completed .pcard-finance {
+  border-top-color: #c6edd6;
+}
+
+.project-card.pcard-cancelled {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+  border-top: 3.5px solid #94a3b8;
+  opacity: 0.78;
+}
+
+.project-card.pcard-cancelled:hover {
+  opacity: 0.95;
+  border-color: #cbd5e1;
+  border-top-color: #64748b;
 }
 
 .pcard-top {

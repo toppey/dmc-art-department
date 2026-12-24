@@ -438,9 +438,15 @@ function renderProjectCard(p) {
     p.status !== 'completed' &&
     p.status !== 'cancelled' &&
     (tl.total_tasks || 0) > 0;
+  const cardStateClass =
+    p.status === 'completed'
+      ? 'pcard-completed'
+      : p.status === 'cancelled'
+        ? 'pcard-cancelled'
+        : 'pcard-active';
 
   return `
-    <article class="project-card" data-open-project="${p.id}" role="button" tabindex="0">
+    <article class="project-card ${cardStateClass}" data-open-project="${p.id}" role="button" tabindex="0">
       <div class="pcard-top">
         <span class="code-chip">${esc(p.code)}</span>
         <div class="pcard-badges">
