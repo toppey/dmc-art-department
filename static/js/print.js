@@ -6,8 +6,9 @@ import {
   formatBaht,
   formatDateThai,
   isPdfReceipt,
+  organizeQuotationAttachments,
   thaiBahtText,
-} from './utils.js';
+} from './utils.js?v=20261224e';
 
 function renderOrgHeaderBlock(settings, compact = false) {
   const rawLogo = settings.org_logo || './logo.png';
@@ -75,19 +76,21 @@ function renderSignaturePair(leftRole, leftName, rightRole, rightName) {
   `;
 }
 
-function estimateItemRowHeight(item) {
+function estimateItemRowHeight(item, hasAttachRef = false) {
   const nameLen = (item.item_name || '').length;
   const specLen = (item.spec_notes || '').length;
   const nameLines = Math.max(1, Math.ceil(nameLen / 38));
   const specLines = specLen > 0 ? Math.ceil(specLen / 46) : 0;
-  return 22 + nameLines * 22 + specLines * 19;
+  const shipLines = Number(item.shipping_cost || 0) > 0 ? 1 : 0;
+  const refLines = hasAttachRef ? 1 : 0;
+  return 22 + nameLines * 22 + (specLines + shipLines + refLines) * 19;
 }
 
 /**
  * Paginate budget items cleanly across A4 sheets so rows never clip,
  * table headers repeat on every page, and total + signatures sit cleanly on the final page.
  */
-function paginateQuotationItems(items, objectiveText, footerHeight) {
+function paginateQuotationItems(items, objectiveText, footerHeight, refsByItemId) {
   if (!items.length) return [[]];
 
   const objExtraLines = Math.max(0, Math.ceil((objectiveText || '').length / 72) - 2);
@@ -95,7 +98,7 @@ function paginateQuotationItems(items, objectiveText, footerHeight) {
   const contPageCapacity = 855;
   const continuedFooterReserve = 34;
 
-  const rowHeights = items.map((it) => estimateItemRowHeight(it));
+  const rowHeights = items.map((it) => estimateItemRowHeight(it, Boolean(refsByItemId?.get(Number(it.id))?.length)));
   const totalRowsHeight = rowHeights.reduce((a, b) => a + b, 0);
 
   // Everything fits cleanly on Page 1 (with total + attachments notice + signatures)
@@ -148,6 +151,8 @@ export function buildQuotationPages(project, settings) {
   const actionVerb = wtObj.actionVerb || 'จัดทำ';
   const items = project.budget_items || [];
   const attachments = project.quotation_attachments || [];
+  const { designs, itemAttachments, refsByItemId } = organizeQuotationAttachments(items, attachments);
+  const hasAnyAttachment = designs.length > 0 || itemAttachments.length > 0;
 
   const hasAdjustments = fin.shipping_total > 0 || fin.contingency_amount > 0 || fin.discount_amount > 0;
   const adjustmentsHtml = hasAdjustments
@@ -177,7 +182,7 @@ export function buildQuotationPages(project, settings) {
     ? `<div class="doc-notes"><strong>หมายเหตุและเงื่อนไข:</strong> ${esc(project.quotation_notes).replaceAll('\n', '<br>')}</div>`
     : '';
 
-  const attachFlagHtml = attachments.length
+  const attachFlagHtml = hasAnyAttachment
     ? `<div class="doc-attach-flag">*** มีเอกสารแนบ ***</div>`
     : '';
 
@@ -191,10 +196,10 @@ export function buildQuotationPages(project, settings) {
     66 + // grand total bar
     (hasAdjustments ? 60 : 0) +
     (notesLines > 0 ? 22 + notesLines * 20 : 0) +
-    (attachments.length ? 42 : 0) +
+    (hasAnyAttachment ? 42 : 0) +
     185; // spacer + signatures block + pen space
 
-  const itemChunks = paginateQuotationItems(items, objectiveText, footerHeight);
+  const itemChunks = paginateQuotationItems(items, objectiveText, footerHeight, refsByItemId);
   const totalQuotePages = itemChunks.length;
   const pages = [];
 
@@ -206,6 +211,7 @@ export function buildQuotationPages(project, settings) {
       .map(({ item: it, idx }) => {
         const lineTotal = Number(it.quantity) * Number(it.unit_price);
         const ship = Number(it.shipping_cost || 0);
+        const attRefs = refsByItemId.get(Number(it.id)) || [];
         return `
           <tr>
             <td class="c-center">${idx + 1}</td>
@@ -213,6 +219,7 @@ export function buildQuotationPages(project, settings) {
               <div class="doc-item-name">${esc(it.item_name)}</div>
               ${it.spec_notes ? `<div class="doc-item-sub">${esc(it.spec_notes)}</div>` : ''}
               ${ship > 0 ? `<div class="doc-item-sub">ค่าขนส่ง / ค่าใช้จ่ายเพิ่มเติม: ${formatBaht(ship)} บาท</div>` : ''}
+              ${attRefs.length ? `<div class="doc-item-attach-ref">เอกสารแนบที่ ${attRefs.join(', ')}</div>` : ''}
             </td>
             <td class="c-right">${formatBaht(it.quantity, Number.isInteger(Number(it.quantity)) ? 0 : 2)}</td>
             <td class="c-center">${esc(it.unit)}</td>
@@ -328,24 +335,61 @@ export function buildQuotationPages(project, settings) {
     });
   });
 
-  // Append every page of every attached PDF or Image as its own selectable A4 sheet
+  // 1) Append Set Design / Drawing pages immediately after Quotation pages
   let pageNum = totalQuotePages + 1;
-  attachments.forEach((att, attIdx) => {
+  designs.forEach((att) => {
     const attPages = att.pages && att.pages.length ? att.pages : !isPdfReceipt(att) ? [att.url] : [];
     const title = att.title || att.original_name;
+    const tagText = designs.length > 1 ? `แบบฉากที่ ${att.designNo}` : 'แบบฉาก';
 
     if (attPages.length > 0) {
       attPages.forEach((imgUrl, idxInAtt) => {
-        const sub = attPages.length > 1 ? `หน้า ${idxInAtt + 1}/${attPages.length}` : 'เอกสารแนบ';
+        const sub = attPages.length > 1 ? `หน้า ${idxInAtt + 1}/${attPages.length}` : tagText;
         pages.push({
-          id: `att-${att.id}-p${idxInAtt + 1}`,
-          label: `หน้า ${pageNum}: ${title}${attPages.length > 1 ? ` (${idxInAtt + 1}/${attPages.length})` : ''}`,
+          id: `design-${att.id}-p${idxInAtt + 1}`,
+          label: `หน้า ${pageNum}: ${tagText} — ${title}${attPages.length > 1 ? ` (${idxInAtt + 1}/${attPages.length})` : ''}`,
           sublabel: sub,
           html: `
             <div class="a4-sheet a4-sheet-attach">
               <div class="attach-sheet-head">
                 <div class="attach-sheet-title">
-                  <span class="attach-sheet-tag">เอกสารแนบที่ ${attIdx + 1}</span>
+                  <span class="attach-sheet-tag attach-sheet-tag-design">${esc(tagText)}</span>
+                  <strong>${esc(title)}</strong>
+                  ${attPages.length > 1 ? `<span class="doc-item-sub">(${sub})</span>` : ''}
+                </div>
+                <div class="attach-sheet-meta">
+                  ${esc(project.quotation_no || project.code)} · ${esc(project.name)}
+                </div>
+              </div>
+              <div class="attach-sheet-body">
+                <img src="${esc(imgUrl)}" alt="${esc(title)}" class="attach-sheet-img" />
+              </div>
+            </div>
+          `,
+        });
+        pageNum += 1;
+      });
+    }
+  });
+
+  // 2) Append Item Attachments ordered automatically by their linked budget item
+  itemAttachments.forEach((att) => {
+    const attPages = att.pages && att.pages.length ? att.pages : !isPdfReceipt(att) ? [att.url] : [];
+    const title = att.title || att.original_name;
+    const tagText = `เอกสารแนบที่ ${att.attachmentNo}`;
+
+    if (attPages.length > 0) {
+      attPages.forEach((imgUrl, idxInAtt) => {
+        const sub = attPages.length > 1 ? `หน้า ${idxInAtt + 1}/${attPages.length}` : tagText;
+        pages.push({
+          id: `att-${att.id}-p${idxInAtt + 1}`,
+          label: `หน้า ${pageNum}: ${tagText} — ${title}${attPages.length > 1 ? ` (${idxInAtt + 1}/${attPages.length})` : ''}`,
+          sublabel: sub,
+          html: `
+            <div class="a4-sheet a4-sheet-attach">
+              <div class="attach-sheet-head">
+                <div class="attach-sheet-title">
+                  <span class="attach-sheet-tag">${esc(tagText)}</span>
                   <strong>${esc(title)}</strong>
                   ${attPages.length > 1 ? `<span class="doc-item-sub">(${sub})</span>` : ''}
                 </div>

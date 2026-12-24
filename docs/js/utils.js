@@ -215,3 +215,46 @@ export function getUtilizationTone(pct) {
   if (pct >= 85) return 'warning';
   return 'ok';
 }
+
+/**
+ * Organizes quotation attachments into:
+ * 1) designs: set drawings / layouts (printed immediately after the quotation)
+ * 2) itemAttachments: spec/price sheets sorted automatically by their linked budget item's order
+ *    (unlinked general attachments follow at the end), numbered 1..N
+ * 3) refsByItemId: Map<budgetItemId, number[]> for displaying "เอกสารแนบที่ N" under each item
+ */
+export function organizeQuotationAttachments(items = [], attachments = []) {
+  const itemOrder = new Map();
+  (items || []).forEach((it, idx) => itemOrder.set(Number(it.id), idx));
+
+  const sortByOrder = (a, b) =>
+    (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0) || Number(a.id) - Number(b.id);
+
+  const designs = (attachments || [])
+    .filter((a) => a.attachment_type === 'design')
+    .sort(sortByOrder)
+    .map((a, idx) => ({ ...a, designNo: idx + 1 }));
+
+  const itemAttachments = (attachments || [])
+    .filter((a) => a.attachment_type !== 'design')
+    .sort((a, b) => {
+      const aBid = a.budget_item_id ? Number(a.budget_item_id) : null;
+      const bBid = b.budget_item_id ? Number(b.budget_item_id) : null;
+      const aIdx = aBid !== null && itemOrder.has(aBid) ? itemOrder.get(aBid) : Number.MAX_SAFE_INTEGER;
+      const bIdx = bBid !== null && itemOrder.has(bBid) ? itemOrder.get(bBid) : Number.MAX_SAFE_INTEGER;
+      if (aIdx !== bIdx) return aIdx - bIdx;
+      return sortByOrder(a, b);
+    })
+    .map((a, idx) => ({ ...a, attachmentNo: idx + 1 }));
+
+  const refsByItemId = new Map();
+  itemAttachments.forEach((a) => {
+    const bid = a.budget_item_id ? Number(a.budget_item_id) : null;
+    if (bid !== null && itemOrder.has(bid)) {
+      if (!refsByItemId.has(bid)) refsByItemId.set(bid, []);
+      refsByItemId.get(bid).push(a.attachmentNo);
+    }
+  });
+
+  return { designs, itemAttachments, refsByItemId };
+}

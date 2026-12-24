@@ -1,6 +1,6 @@
-import { api } from './api.js';
+import { api } from './api.js?v=20261224e';
 import { renderDonutChart, renderProjectBudgetChart } from './charts.js';
-import { buildBudgetSummaryPages, buildQuotationPages } from './print.js?v=20261224d';
+import { buildBudgetSummaryPages, buildQuotationPages } from './print.js?v=20261224e';
 import {
   CATEGORIES,
   PAYMENT_METHODS,
@@ -15,9 +15,10 @@ import {
   formatFileSize,
   getUtilizationTone,
   isPdfReceipt,
+  organizeQuotationAttachments,
   thaiBahtText,
   todayISO,
-} from './utils.js';
+} from './utils.js?v=20261224e';
 
 const state = {
   view: 'overview', // 'overview' | 'project'
@@ -613,6 +614,8 @@ function renderBudgetTab(p) {
   const attachments = p.quotation_attachments || [];
   const wtObj = WORK_TYPES[p.work_type] || WORK_TYPES.set_fabrication;
   const actionVerb = wtObj.actionVerb || 'จัดทำ';
+  const { designs, itemAttachments, refsByItemId } = organizeQuotationAttachments(items, attachments);
+  const itemById = new Map(items.map((it, idx) => [Number(it.id), { item: it, idx }]));
 
   const rowsHtml = items.length
     ? items
@@ -620,6 +623,7 @@ function renderBudgetTab(p) {
           const cat = CATEGORIES[it.category] || { label: it.category, color: '#64748b' };
           const total = Number(it.quantity) * Number(it.unit_price);
           const ship = Number(it.shipping_cost || 0);
+          const attRefs = refsByItemId.get(Number(it.id)) || [];
           return `
             <tr>
               <td class="c-center muted">${idx + 1}</td>
@@ -629,13 +633,16 @@ function renderBudgetTab(p) {
                   <span class="cat-dot" style="background:${cat.color}"></span>${esc(cat.label)}
                   ${it.spec_notes ? ` · ${esc(it.spec_notes)}` : ''}
                   ${ship > 0 ? ` · <span class="text-accent">ค่าขนส่ง/เพิ่มเติม +฿${formatBaht(ship)}</span>` : ''}
+                  ${attRefs.length ? ` · <span class="tbl-attach-pill">📎 เอกสารแนบที่ ${attRefs.join(', ')}</span>` : ''}
                 </div>
               </td>
               <td class="c-right">${formatBaht(it.quantity, Number.isInteger(Number(it.quantity)) ? 0 : 2)} ${esc(it.unit)}</td>
               <td class="c-right">฿${formatBaht(it.unit_price)}</td>
               <td class="c-right"><strong>฿${formatBaht(total)}</strong></td>
               <td class="c-right actions-cell">
-                <button class="btn-ico" data-edit-budget="${it.id}" title="แก้ไข">✏️</button>
+                <button class="btn-ico btn-move" data-move-budget="${it.id}" data-dir="-1" title="เลื่อนขึ้น" ${idx === 0 ? 'disabled' : ''}>↑</button>
+                <button class="btn-ico btn-move" data-move-budget="${it.id}" data-dir="1" title="เลื่อนลง" ${idx === items.length - 1 ? 'disabled' : ''}>↓</button>
+                <button class="btn-ico" data-edit-budget="${it.id}" title="แก้ไข / แนบเอกสาร">✏️</button>
                 <button class="btn-ico" data-del-budget="${it.id}" title="ลบ">🗑️</button>
               </td>
             </tr>
@@ -644,35 +651,91 @@ function renderBudgetTab(p) {
         .join('')
     : `<tr><td colspan="6" class="empty-cell">ยังไม่มีรายการเสนองบประมาณ กด "+ เพิ่มรายการ" เพื่อเริ่มต้น</td></tr>`;
 
-  const attachmentsHtml = attachments.length
-    ? `<div class="attach-list">
-        ${attachments
-          .map((a) => {
-            const pdf = isPdfReceipt(a);
-            return `
-              <div class="attach-row">
-                <div class="attach-main" data-view-attachment="${a.id}" role="button" tabindex="0">
-                  <span class="attach-icon ${pdf ? 'is-pdf' : 'is-img'}">${pdf ? 'PDF' : 'IMG'}</span>
-                  <div class="attach-info">
-                    <div class="attach-title">${esc(a.title || a.original_name)}</div>
-                    <div class="attach-meta">${esc(a.original_name)} · ${formatFileSize(a.file_size)}</div>
-                  </div>
+  function renderAttachmentRow(a, list, idx, groupKind) {
+    const pdf = isPdfReceipt(a);
+    const isDesign = groupKind === 'design';
+    const linked = !isDesign && a.budget_item_id ? itemById.get(Number(a.budget_item_id)) : null;
+    const tagHtml = isDesign
+      ? `<span class="attach-order-tag is-design">${designs.length > 1 ? `แบบฉากที่ ${a.designNo}` : 'แบบฉาก'}</span>`
+      : `<span class="attach-order-tag">เอกสารแนบที่ ${a.attachmentNo}</span>`;
+    const linkChipHtml = isDesign
+      ? ''
+      : linked
+        ? `<span class="attach-link-pill">🔗 ข้อ ${linked.idx + 1}: ${esc(linked.item.item_name)}</span>`
+        : `<span class="attach-link-pill is-unlinked">ไม่ได้ผูกกับข้อรายการ (ต่อท้าย)</span>`;
+
+    // Allow ↑/↓ within designs freely; within itemAttachments when neighbor shares same budget_item_id (or both unlinked)
+    const prev = idx > 0 ? list[idx - 1] : null;
+    const next = idx < list.length - 1 ? list[idx + 1] : null;
+    const sameBucket = (x, y) => {
+      if (!x || !y) return false;
+      if (isDesign) return true;
+      const xb = x.budget_item_id && itemById.has(Number(x.budget_item_id)) ? Number(x.budget_item_id) : null;
+      const yb = y.budget_item_id && itemById.has(Number(y.budget_item_id)) ? Number(y.budget_item_id) : null;
+      return xb === yb;
+    };
+    const canUp = sameBucket(a, prev);
+    const canDown = sameBucket(a, next);
+    const moveHint = !isDesign && linked
+      ? 'เรียงอัตโนมัติตามลำดับข้อรายการ (เลื่อนข้อในตารางด้านบนเพื่อเปลี่ยนลำดับ)'
+      : 'สลับลำดับเอกสาร';
+
+    return `
+      <div class="attach-row ${isDesign ? 'attach-row-design' : ''}">
+        <div class="attach-main" data-view-attachment="${a.id}" role="button" tabindex="0">
+          <span class="attach-icon ${pdf ? 'is-pdf' : 'is-img'}">${pdf ? 'PDF' : 'IMG'}</span>
+          <div class="attach-info">
+            <div class="attach-title-line">
+              ${tagHtml}
+              <span class="attach-title">${esc(a.title || a.original_name)}</span>
+            </div>
+            <div class="attach-meta">
+              ${linkChipHtml}
+              <span>${esc(a.original_name)} · ${formatFileSize(a.file_size)}</span>
+            </div>
+          </div>
+        </div>
+        <div class="attach-actions">
+          <button class="btn-ico btn-move" data-move-attachment="${a.id}" data-group="${groupKind}" data-dir="-1" title="${canUp ? 'เลื่อนขึ้น' : moveHint}" ${canUp ? '' : 'disabled'}>↑</button>
+          <button class="btn-ico btn-move" data-move-attachment="${a.id}" data-group="${groupKind}" data-dir="1" title="${canDown ? 'เลื่อนลง' : moveHint}" ${canDown ? '' : 'disabled'}>↓</button>
+          <button class="btn-ico" data-edit-attachment="${a.id}" title="แก้ไขชื่อ / ผูกกับรายการ / เปลี่ยนประเภท">✏️</button>
+          <button class="btn btn-outline btn-sm" data-view-attachment="${a.id}">เปิดดู</button>
+          ${
+            a.drive_url
+              ? `<a class="btn btn-outline btn-sm" href="${esc(a.drive_url)}" target="_blank" rel="noopener" title="เปิดใน Google Drive">Drive</a>`
+              : `<a class="btn btn-outline btn-sm" href="${esc(a.url)}" download="${esc(a.original_name)}">⬇️</a>`
+          }
+          <button class="btn-ico" data-del-attachment="${a.id}" title="ลบเอกสารแนบ">🗑️</button>
+        </div>
+      </div>
+    `;
+  }
+
+  const attachmentsHtml =
+    designs.length || itemAttachments.length
+      ? `
+        ${
+          designs.length
+            ? `<div class="attach-group">
+                <div class="attach-group-head">🎨 แบบฉาก / แบบงาน (${designs.length} ไฟล์) <span class="muted-sm">— พิมพ์ต่อจากใบเสนอราคาทันที</span></div>
+                <div class="attach-list">
+                  ${designs.map((a, idx) => renderAttachmentRow(a, designs, idx, 'design')).join('')}
                 </div>
-                <div class="attach-actions">
-                  <button class="btn btn-outline btn-sm" data-view-attachment="${a.id}">เปิดดู</button>
-                  ${
-                    a.drive_url
-                      ? `<a class="btn btn-outline btn-sm" href="${esc(a.drive_url)}" target="_blank" rel="noopener" title="เปิดใน Google Drive">Drive</a>`
-                      : `<a class="btn btn-outline btn-sm" href="${esc(a.url)}" download="${esc(a.original_name)}">⬇️</a>`
-                  }
-                  <button class="btn-ico" data-del-attachment="${a.id}" title="ลบเอกสารแนบ">🗑️</button>
+              </div>`
+            : ''
+        }
+        ${
+          itemAttachments.length
+            ? `<div class="attach-group">
+                <div class="attach-group-head">📎 เอกสารแนบประกอบรายการ (${itemAttachments.length} ไฟล์) <span class="muted-sm">— เรียงเลขตามลำดับรายการในใบเสนอราคาอัตโนมัติ</span></div>
+                <div class="attach-list">
+                  ${itemAttachments.map((a, idx) => renderAttachmentRow(a, itemAttachments, idx, 'item')).join('')}
                 </div>
-              </div>
-            `;
-          })
-          .join('')}
-      </div>`
-    : `<div class="muted-sm" style="padding:10px 0">ยังไม่มีเอกสารแนบ (สามารถแนบไฟล์ PDF หรือรูปภาพ เช่น แบบโครงสร้างโต๊ะรายการ, แบบ 3D, สเปคหรือรายละเอียดอุปกรณ์)</div>`;
+              </div>`
+            : ''
+        }
+      `
+      : `<div class="muted-sm" style="padding:10px 0">ยังไม่มีแบบฉากหรือเอกสารแนบ — กด <strong>"+ แนบแบบฉาก"</strong> เพื่อแนบแบบต่อจากใบเสนอราคา หรือ <strong>"+ แนบเอกสาร"</strong> / แนบในแต่ละรายการเพื่อให้เรียงลำดับอัตโนมัติครับ</div>`;
 
   return `
     <div class="tab-toolbar">
@@ -689,6 +752,14 @@ function renderBudgetTab(p) {
     </div>
 
     <div class="card table-card">
+      ${
+        items.length > 1
+          ? `<div class="table-subbar">
+              <span class="muted-sm">ใช้ปุ่ม ↑ ↓ เพื่อสลับลำดับรายการ (เลขเอกสารแนบจะเรียงตามให้อัตโนมัติ)</span>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-sort-budget-cat">⇅ เรียงตามหมวดหมู่ (101–104)</button>
+            </div>`
+          : ''
+      }
       <div class="table-responsive">
         <table class="data-table">
           <thead>
@@ -698,7 +769,7 @@ function renderBudgetTab(p) {
               <th style="width:120px" class="c-right">จำนวน</th>
               <th style="width:125px" class="c-right">ราคา/หน่วย</th>
               <th style="width:135px" class="c-right">รวมเป็นเงิน</th>
-              <th style="width:82px" class="c-right">จัดการ</th>
+              <th style="width:136px" class="c-right">จัดลำดับ / แก้ไข</th>
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
@@ -751,10 +822,13 @@ function renderBudgetTab(p) {
     <div class="card" style="margin-top:16px">
       <div class="card-head">
         <div>
-          <h3>📎 เอกสารแนบประกอบใบเสนอราคา (${attachments.length} ไฟล์)</h3>
-          <p class="muted-sm">แบบโครงสร้างโต๊ะรายการ, แบบ 3D, สเปคหรือรายละเอียดอุปกรณ์ (รองรับ PDF และรูปภาพ)</p>
+          <h3>📎 แบบฉาก &amp; เอกสารแนบประกอบใบเสนอราคา (${attachments.length} ไฟล์)</h3>
+          <p class="muted-sm">ลำดับชุดนำเสนอ: ใบเสนอราคา → แบบฉาก (ถ้ามี) → เอกสารแนบเรียงตามลำดับรายการ</p>
         </div>
-        <button class="btn btn-outline btn-sm" id="btn-add-attachment">+ แนบเอกสาร (PDF / รูปภาพ)</button>
+        <div class="toolbar-btns">
+          <button class="btn btn-outline btn-sm" id="btn-add-design">🎨 + แนบแบบฉาก</button>
+          <button class="btn btn-outline btn-sm" id="btn-add-attachment">📎 + แนบเอกสาร (PDF / รูป)</button>
+        </div>
       </div>
       ${attachmentsHtml}
     </div>
@@ -1238,6 +1312,38 @@ function bindEvents() {
     }
   });
 
+  document.getElementById('btn-sort-budget-cat')?.addEventListener('click', async () => {
+    const items = [...(state.activeProject?.budget_items || [])];
+    if (items.length < 2) return;
+    items.sort((a, b) => String(a.category || '').localeCompare(String(b.category || '')));
+    const ids = items.map((x) => x.id);
+    try {
+      await api.reorderBudgetItems(state.activeProject.id, ids);
+      showToast('เรียงรายการตามหมวดหมู่ (101–104) เรียบร้อยแล้ว');
+      await refreshActiveProject();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  document.querySelectorAll('[data-move-budget]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const bid = parseInt(btn.dataset.moveBudget, 10);
+      const dir = parseInt(btn.dataset.dir, 10);
+      const items = [...(state.activeProject?.budget_items || [])];
+      const idx = items.findIndex((x) => x.id === bid);
+      const targetIdx = idx + dir;
+      if (idx < 0 || targetIdx < 0 || targetIdx >= items.length) return;
+      [items[idx], items[targetIdx]] = [items[targetIdx], items[idx]];
+      try {
+        await api.reorderBudgetItems(state.activeProject.id, items.map((x) => x.id));
+        await refreshActiveProject();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+
   document.querySelectorAll('[data-edit-budget]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = parseInt(btn.dataset.editBudget, 10);
@@ -1260,7 +1366,44 @@ function bindEvents() {
     });
   });
 
-  document.getElementById('btn-add-attachment')?.addEventListener('click', openAttachmentUploadModal);
+  document.getElementById('btn-add-design')?.addEventListener('click', () => openAttachmentUploadModal('design'));
+  document.getElementById('btn-add-attachment')?.addEventListener('click', () => openAttachmentUploadModal('item'));
+
+  document.querySelectorAll('[data-edit-attachment]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const aid = parseInt(btn.dataset.editAttachment, 10);
+      const att = (state.activeProject.quotation_attachments || []).find((a) => a.id === aid);
+      if (att) openAttachmentEditModal(att);
+    });
+  });
+
+  document.querySelectorAll('[data-move-attachment]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const aid = parseInt(btn.dataset.moveAttachment, 10);
+      const group = btn.dataset.group;
+      const dir = parseInt(btn.dataset.dir, 10);
+      const p = state.activeProject;
+      if (!p) return;
+      const { designs, itemAttachments } = organizeQuotationAttachments(p.budget_items, p.quotation_attachments);
+      const list = group === 'design' ? [...designs] : [...itemAttachments];
+      const idx = list.findIndex((a) => a.id === aid);
+      const targetIdx = idx + dir;
+      if (idx < 0 || targetIdx < 0 || targetIdx >= list.length) return;
+      [list[idx], list[targetIdx]] = [list[targetIdx], list[idx]];
+      const orderedIds =
+        group === 'design'
+          ? [...list.map((a) => a.id), ...itemAttachments.map((a) => a.id)]
+          : [...designs.map((a) => a.id), ...list.map((a) => a.id)];
+      try {
+        await api.reorderAttachments(p.id, orderedIds);
+        await refreshActiveProject();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
 
   document.querySelectorAll('[data-view-attachment]').forEach((el) => {
     el.addEventListener('click', () => {
@@ -1638,6 +1781,33 @@ function openBudgetItemModal(item) {
         <input class="input" name="spec_notes" placeholder="เช่น ขนาด 122x244 ซม. เกรด A" value="${esc(item?.spec_notes || '')}" />
       </div>
 
+      ${(() => {
+        const linkedAtts = isEdit
+          ? (state.activeProject?.quotation_attachments || []).filter(
+              (a) => a.attachment_type !== 'design' && Number(a.budget_item_id) === Number(item.id)
+            )
+          : [];
+        return `
+          <div class="field field-full item-attach-box">
+            <label>📎 แนบเอกสารอ้างอิงสำหรับรายการนี้ (PDF / รูปภาพ — ไม่บังคับ)</label>
+            ${
+              linkedAtts.length
+                ? `<div class="item-linked-att-list">
+                    ${linkedAtts
+                      .map(
+                        (a) =>
+                          `<span class="item-linked-att-chip">📎 ${esc(a.title || a.original_name)}</span>`
+                      )
+                      .join('')}
+                  </div>`
+                : ''
+            }
+            <input type="file" accept=".pdf,image/*" multiple class="input" id="budget-item-attach-input" />
+            <div class="muted-sm" style="margin-top:4px">เอกสารที่แนบในรายการนี้จะถูกผูกกับข้อนี้และเรียงลำดับหน้าอัตโนมัติในใบเสนอราคาครับ</div>
+          </div>
+        `;
+      })()}
+
       ${
         !isEdit
           ? `<div class="field field-full">
@@ -1681,12 +1851,14 @@ function openBudgetItemModal(item) {
         shipping_cost: parseFloat(fd.get('shipping_cost') || '0'),
         spec_notes: fd.get('spec_notes') || '',
       };
+      const files = Array.from(document.getElementById('budget-item-attach-input')?.files || []);
       try {
+        let savedItemId = item?.id;
         if (isEdit) {
           await api.updateBudgetItem(item.id, payload);
-          showToast('แก้ไขรายการเรียบร้อย');
         } else {
-          await api.addBudgetItem(state.activeProject.id, payload);
+          const created = await api.addBudgetItem(state.activeProject.id, payload);
+          savedItemId = created?.id;
           if (fd.get('save_to_catalog') === 'on') {
             await api.createCatalogItem({
               category: payload.category,
@@ -1698,8 +1870,19 @@ function openBudgetItemModal(item) {
             });
             await refreshCatalog();
           }
-          showToast('เพิ่มรายการงบประมาณแล้ว');
         }
+        if (files.length > 0 && savedItemId) {
+          showToast(`กำลังอัปโหลดเอกสารแนบ ${files.length} ไฟล์...`, 'info');
+          for (let i = 0; i < files.length; i += 1) {
+            const f = files[i];
+            const title = files.length === 1 ? payload.item_name : `${payload.item_name} (${i + 1})`;
+            await api.uploadAttachment(state.activeProject.id, f, title, {
+              attachment_type: 'item',
+              budget_item_id: savedItemId,
+            });
+          }
+        }
+        showToast(isEdit ? 'บันทึกการแก้ไขเรียบร้อย' : 'เพิ่มรายการงบประมาณแล้ว');
         close();
         await refreshActiveProject();
       } catch (err) {
@@ -1787,12 +1970,32 @@ function openQuotationMetaModal() {
   });
 }
 
-function openAttachmentUploadModal() {
+function openAttachmentUploadModal(defaultType = 'item') {
+  const isDesignDefault = defaultType === 'design';
+  const items = state.activeProject?.budget_items || [];
+  const itemOptions = items
+    .map((it, idx) => `<option value="${it.id}">ข้อ ${idx + 1}: ${esc(it.item_name)}</option>`)
+    .join('');
+
   const html = `
     <form id="attachment-upload-form" class="form-grid">
       <div class="field field-full">
+        <label>ประเภทเอกสาร</label>
+        <select class="input" name="attachment_type" id="att-upload-type">
+          <option value="design" ${isDesignDefault ? 'selected' : ''}>🎨 แบบฉาก / แบบงาน (แสดงต่อจากใบเสนอราคาทันที)</option>
+          <option value="item" ${!isDesignDefault ? 'selected' : ''}>📎 เอกสารแนบประกอบรายการ (สเปค / ราคาอ้างอิง)</option>
+        </select>
+      </div>
+      <div class="field field-full" id="att-upload-item-wrap" style="${isDesignDefault ? 'display:none' : ''}">
+        <label>ผูกกับรายการในใบเสนอราคา (เพื่อเรียงเลขเอกสารแนบตามข้ออัตโนมัติ)</label>
+        <select class="input" name="budget_item_id" id="att-upload-item">
+          <option value="">— ไม่ผูกกับข้อรายการ (ต่อท้ายเอกสารแนบอื่น) —</option>
+          ${itemOptions}
+        </select>
+      </div>
+      <div class="field field-full">
         <label>ชื่อเอกสาร / คำอธิบายเอกสารแนบ *</label>
-        <input class="input" name="title" required placeholder="เช่น แบบโครงสร้างโต๊ะรายการ, สเปคอุปกรณ์ไฟ LED" />
+        <input class="input" name="title" id="att-upload-title" required placeholder="${isDesignDefault ? 'เช่น แบบฉาก 3D รายการ..., แบบโครงสร้างโต๊ะ' : 'เช่น สเปคเครื่องวัดระดับเลเซอร์, ใบเสนอราคากาว'}" />
       </div>
       <div class="field field-full">
         <label>เลือกไฟล์แนบ (PDF หรือรูปภาพ) *</label>
@@ -1800,25 +2003,108 @@ function openAttachmentUploadModal() {
       </div>
       <div class="form-actions field-full">
         <button type="button" class="btn btn-outline" id="btn-cancel-modal">ยกเลิก</button>
-        <button type="submit" class="btn btn-primary">อัปโหลดเอกสารแนบ</button>
+        <button type="submit" class="btn btn-primary">${isDesignDefault ? 'อัปโหลดแบบฉาก' : 'อัปโหลดเอกสารแนบ'}</button>
       </div>
     </form>
   `;
-  openModal('แนบเอกสารประกอบใบเสนอราคา', html, (close) => {
+  openModal(isDesignDefault ? '🎨 แนบแบบฉาก / แบบงาน' : '📎 แนบเอกสารประกอบใบเสนอราคา', html, (close) => {
     document.getElementById('btn-cancel-modal')?.addEventListener('click', close);
+    const typeSel = document.getElementById('att-upload-type');
+    const itemWrap = document.getElementById('att-upload-item-wrap');
+    const itemSel = document.getElementById('att-upload-item');
+    const titleInput = document.getElementById('att-upload-title');
+
+    typeSel?.addEventListener('change', () => {
+      if (itemWrap) itemWrap.style.display = typeSel.value === 'design' ? 'none' : '';
+    });
+    itemSel?.addEventListener('change', () => {
+      if (!titleInput || titleInput.value.trim()) return;
+      const found = items.find((x) => String(x.id) === String(itemSel.value));
+      if (found) titleInput.value = found.item_name;
+    });
+
     document.getElementById('attachment-upload-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
       const title = (fd.get('title') || '').toString().trim();
+      const attType = fd.get('attachment_type') === 'design' ? 'design' : 'item';
+      const rawBid = (fd.get('budget_item_id') || '').toString().trim();
       const file = document.getElementById('attachment-file-input')?.files?.[0];
       if (!file) {
         showToast('กรุณาเลือกไฟล์ที่ต้องการแนบ', 'error');
         return;
       }
       try {
-        showToast('กำลังอัปโหลดเอกสารแนบ...', 'info');
-        await api.uploadAttachment(state.activeProject.id, file, title || file.name);
-        showToast('แนบเอกสารเรียบร้อยแล้ว');
+        showToast(attType === 'design' ? 'กำลังอัปโหลดแบบฉาก...' : 'กำลังอัปโหลดเอกสารแนบ...', 'info');
+        await api.uploadAttachment(state.activeProject.id, file, title || file.name, {
+          attachment_type: attType,
+          budget_item_id: attType === 'design' || !rawBid ? null : parseInt(rawBid, 10),
+        });
+        showToast(attType === 'design' ? 'แนบแบบฉากเรียบร้อยแล้ว' : 'แนบเอกสารเรียบร้อยแล้ว');
+        close();
+        await refreshActiveProject();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+}
+
+function openAttachmentEditModal(att) {
+  const isDesign = att.attachment_type === 'design';
+  const items = state.activeProject?.budget_items || [];
+  const itemOptions = items
+    .map(
+      (it, idx) =>
+        `<option value="${it.id}" ${Number(att.budget_item_id) === Number(it.id) ? 'selected' : ''}>ข้อ ${idx + 1}: ${esc(it.item_name)}</option>`
+    )
+    .join('');
+
+  const html = `
+    <form id="attachment-edit-form" class="form-grid">
+      <div class="field field-full">
+        <label>ชื่อเอกสาร *</label>
+        <input class="input" name="title" required value="${esc(att.title || att.original_name)}" />
+      </div>
+      <div class="field field-full">
+        <label>ประเภทเอกสาร</label>
+        <select class="input" name="attachment_type" id="att-edit-type">
+          <option value="design" ${isDesign ? 'selected' : ''}>🎨 แบบฉาก / แบบงาน (แสดงต่อจากใบเสนอราคาทันที)</option>
+          <option value="item" ${!isDesign ? 'selected' : ''}>📎 เอกสารแนบประกอบรายการ</option>
+        </select>
+      </div>
+      <div class="field field-full" id="att-edit-item-wrap" style="${isDesign ? 'display:none' : ''}">
+        <label>ผูกกับรายการในใบเสนอราคา</label>
+        <select class="input" name="budget_item_id">
+          <option value="">— ไม่ผูกกับข้อรายการ (ต่อท้ายเอกสารแนบอื่น) —</option>
+          ${itemOptions}
+        </select>
+      </div>
+      <div class="form-actions field-full">
+        <button type="button" class="btn btn-outline" id="btn-cancel-modal">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary">บันทึกการแก้ไข</button>
+      </div>
+    </form>
+  `;
+  openModal('แก้ไขรายละเอียดเอกสารแนบ', html, (close) => {
+    document.getElementById('btn-cancel-modal')?.addEventListener('click', close);
+    const typeSel = document.getElementById('att-edit-type');
+    const itemWrap = document.getElementById('att-edit-item-wrap');
+    typeSel?.addEventListener('change', () => {
+      if (itemWrap) itemWrap.style.display = typeSel.value === 'design' ? 'none' : '';
+    });
+    document.getElementById('attachment-edit-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const attType = fd.get('attachment_type') === 'design' ? 'design' : 'item';
+      const rawBid = (fd.get('budget_item_id') || '').toString().trim();
+      try {
+        await api.updateAttachment(att.id, {
+          title: (fd.get('title') || '').toString().trim(),
+          attachment_type: attType,
+          budget_item_id: attType === 'design' || !rawBid ? null : parseInt(rawBid, 10),
+        });
+        showToast('อัปเดตข้อมูลเอกสารแนบเรียบร้อย');
         close();
         await refreshActiveProject();
       } catch (err) {

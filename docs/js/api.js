@@ -290,6 +290,10 @@ export const api = {
     if (isGasMode()) return gasCall('update_budget_item', { id: itemId, data: payload });
     return localRequest(`/api/budget-items/${itemId}`, { method: 'PUT', body: JSON.stringify(payload) });
   },
+  async reorderBudgetItems(projectId, ids) {
+    if (isGasMode()) return gasCall('reorder_budget_items', { project_id: projectId, ids });
+    return localRequest(`/api/projects/${projectId}/budget-items/reorder`, { method: 'PUT', body: JSON.stringify({ ids }) });
+  },
   async deleteBudgetItem(itemId) {
     if (isGasMode()) return gasCall('delete_budget_item', { id: itemId });
     return localRequest(`/api/budget-items/${itemId}`, { method: 'DELETE' });
@@ -346,7 +350,9 @@ export const api = {
     if (isGasMode()) return gasCall('delete_receipt', { id: receiptId });
     return localRequest(`/api/receipts/${receiptId}`, { method: 'DELETE' });
   },
-  async uploadAttachment(projectId, file, title = '') {
+  async uploadAttachment(projectId, file, title = '', opts = {}) {
+    const attachmentType = opts.attachment_type === 'design' ? 'design' : 'item';
+    const budgetItemId = attachmentType !== 'design' && opts.budget_item_id ? Number(opts.budget_item_id) : null;
     if (isGasMode()) {
       const b64 = await fileToBase64(file);
       return gasCall('upload_attachment', {
@@ -354,21 +360,34 @@ export const api = {
         title: title || file.name || 'เอกสารแนบ',
         filename: file.name || 'document.pdf',
         mime_type: file.type || 'application/pdf',
+        attachment_type: attachmentType,
+        budget_item_id: budgetItemId,
         base64_data: b64,
       });
     }
+    const headers = {
+      'Content-Type': file.type || 'application/octet-stream',
+      'X-Filename': encodeURIComponent(file.name || 'document.pdf'),
+      'X-Title': encodeURIComponent(title || file.name || 'เอกสารแนบ'),
+      'X-Attachment-Type': attachmentType,
+    };
+    if (budgetItemId) headers['X-Budget-Item-Id'] = String(budgetItemId);
     const res = await fetch(`/api/projects/${projectId}/attachments`, {
       method: 'POST',
-      headers: {
-        'Content-Type': file.type || 'application/octet-stream',
-        'X-Filename': encodeURIComponent(file.name || 'document.pdf'),
-        'X-Title': encodeURIComponent(title || file.name || 'เอกสารแนบ'),
-      },
+      headers,
       body: file,
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `อัปโหลดเอกสารแนบไม่สำเร็จ (${res.status})`);
     return data;
+  },
+  async updateAttachment(attachmentId, payload) {
+    if (isGasMode()) return gasCall('update_attachment', { id: attachmentId, data: payload });
+    return localRequest(`/api/attachments/${attachmentId}`, { method: 'PUT', body: JSON.stringify(payload) });
+  },
+  async reorderAttachments(projectId, ids) {
+    if (isGasMode()) return gasCall('reorder_attachments', { project_id: projectId, ids });
+    return localRequest(`/api/projects/${projectId}/attachments/reorder`, { method: 'PUT', body: JSON.stringify({ ids }) });
   },
   async deleteAttachment(attachmentId) {
     if (isGasMode()) return gasCall('delete_attachment', { id: attachmentId });

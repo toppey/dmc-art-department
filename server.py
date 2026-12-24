@@ -293,11 +293,12 @@ def build_project_detail(conn, project_id: int) -> dict | None:
 
     attachments = rows_to_dicts(
         conn.execute(
-            "SELECT * FROM quotation_attachments WHERE project_id = ? ORDER BY uploaded_at ASC, id ASC",
+            "SELECT * FROM quotation_attachments WHERE project_id = ? ORDER BY sort_order ASC, id ASC",
             (project_id,),
         ).fetchall()
     )
     for a in attachments:
+        a["attachment_type"] = a.get("attachment_type") or "item"
         a["url"] = f"/uploads/attachments/{a['stored_name']}"
         a["pages"] = ensure_attachment_pages(a)
 
@@ -911,6 +912,11 @@ class ArtDeptHandler(BaseHTTPRequestHandler):
                 raw_filename = unquote(self.headers.get("X-Filename", "document.pdf"))
                 orig_name = os.path.basename(raw_filename) or "document.pdf"
                 title = unquote(self.headers.get("X-Title", "")).strip() or orig_name
+                att_type = (self.headers.get("X-Attachment-Type", "item") or "item").strip().lower()
+                if att_type not in {"design", "item"}:
+                    att_type = "item"
+                raw_bi = (self.headers.get("X-Budget-Item-Id", "") or "").strip()
+                budget_item_id = int(raw_bi) if raw_bi.isdigit() and att_type != "design" else None
                 ext = Path(orig_name).suffix.lower()
                 mime_type = (self.headers.get("Content-Type") or "application/octet-stream").split(";")[0].strip()
 
@@ -928,12 +934,30 @@ class ArtDeptHandler(BaseHTTPRequestHandler):
 
                 conn = get_connection()
                 try:
+                    max_sort = conn.execute(
+                        "SELECT COALESCE(MAX(sort_order), 0) FROM quotation_attachments WHERE project_id = ?",
+                        (pid,),
+                    ).fetchone()[0]
                     cur = conn.execute(
                         """
-                        INSERT INTO quotation_attachments (project_id, title, original_name, stored_name, mime_type, file_size, uploaded_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO quotation_attachments (
+                            project_id, title, original_name, stored_name, mime_type, file_size,
+                            uploaded_at, attachment_type, budget_item_id, sort_order
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (pid, title, orig_name, stored_name, mime_type, len(file_bytes), now_iso()),
+                        (
+                            pid,
+                            title,
+                            orig_name,
+                            stored_name,
+                            mime_type,
+                            len(file_bytes),
+                            now_iso(),
+                            att_type,
+                            budget_item_id,
+                            max_sort + 1,
+                        ),
                     )
                     conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now_iso(), pid))
                     conn.commit()
@@ -1361,6 +1385,86 @@ class ArtDeptHandler(BaseHTTPRequestHandler):
                     conn.close()
                 return
 
+            # Reorder budget items
+            m_bi_re = re.fullmatch(r"/api/projects/(\d+)/budget-items/reorder", path)
+            if m_bi_re:
+                pid = int(m_bi_re.group(1))
+                ids = [int(x) for x in (payload.get("ids") or []) if str(x).isdigit()]
+                conn = get_connection()
+                try:
+                    for idx, bid in enumerate(ids, start=1):
+                        conn.execute(
+                            "UPDATE budget_items SET sort_order = ? WHERE id = ? AND project_id = ?",
+                            (idx, bid, pid),
+                        )
+                    conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now_iso(), pid))
+                    conn.commit()
+                    self._send_json({"ok": True})
+                finally:
+                    conn.close()
+                return
+
+            # Reorder quotation attachments
+            m_att_re = re.fullmatch(r"/api/projects/(\d+)/attachments/reorder", path)
+            if m_att_re:
+                pid = int(m_att_re.group(1))
+                ids = [int(x) for x in (payload.get("ids") or []) if str(x).isdigit()]
+                conn = get_connection()
+                try:
+                    for idx, aid in enumerate(ids, start=1):
+                        conn.execute(
+                            "UPDATE quotation_attachments SET sort_order = ? WHERE id = ? AND project_id = ?",
+                            (idx, aid, pid),
+                        )
+                    conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now_iso(), pid))
+                    conn.commit()
+                    self._send_json({"ok": True})
+                finally:
+                    conn.close()
+                return
+
+            # Update attachment metadata (title, attachment_type, budget_item_id, sort_order)
+            m_att_u = re.fullmatch(r"/api/attachments/(\d+)", path)
+            if m_att_u:
+                aid = int(m_att_u.group(1))
+                conn = get_connection()
+                try:
+                    row = conn.execute("SELECT * FROM quotation_attachments WHERE id = ?", (aid,)).fetchone()
+                    if not row:
+                        self._send_error_json("ไม่พบเอกสารแนบ", 404)
+                        return
+                    att_type = payload.get("attachment_type", row["attachment_type"] or "item")
+                    if att_type not in {"design", "item"}:
+                        att_type = "item"
+                    if "budget_item_id" in payload:
+                        raw_bid = payload.get("budget_item_id")
+                        bid_val = int(raw_bid) if raw_bid not in (None, "", 0, "0") and att_type != "design" else None
+                    else:
+                        bid_val = None if att_type == "design" else row["budget_item_id"]
+                    conn.execute(
+                        """
+                        UPDATE quotation_attachments
+                        SET title = ?, attachment_type = ?, budget_item_id = ?, sort_order = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            (payload.get("title", row["title"]) or "").strip() or row["original_name"],
+                            att_type,
+                            bid_val,
+                            int(payload.get("sort_order", row["sort_order"] or 0)),
+                            aid,
+                        ),
+                    )
+                    conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now_iso(), row["project_id"]))
+                    conn.commit()
+                    updated = dict(conn.execute("SELECT * FROM quotation_attachments WHERE id = ?", (aid,)).fetchone())
+                    updated["url"] = f"/uploads/attachments/{updated['stored_name']}"
+                    updated["pages"] = ensure_attachment_pages(updated)
+                    self._send_json(updated)
+                finally:
+                    conn.close()
+                return
+
             # Update budget item
             m_bi = re.fullmatch(r"/api/budget-items/(\d+)", path)
             if m_bi:
@@ -1522,6 +1626,7 @@ class ArtDeptHandler(BaseHTTPRequestHandler):
                 bid = int(m_bi.group(1))
                 conn = get_connection()
                 try:
+                    conn.execute("UPDATE quotation_attachments SET budget_item_id = NULL WHERE budget_item_id = ?", (bid,))
                     conn.execute("DELETE FROM budget_items WHERE id = ?", (bid,))
                     conn.commit()
                     self._send_json({"ok": True})

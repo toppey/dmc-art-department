@@ -50,7 +50,7 @@ const TABLES = {
   ],
   quotation_attachments: [
     'id', 'project_id', 'title', 'original_name', 'stored_name', 'drive_file_id',
-    'mime_type', 'file_size', 'uploaded_at',
+    'mime_type', 'file_size', 'uploaded_at', 'attachment_type', 'budget_item_id', 'sort_order',
   ],
   price_catalog: [
     'id', 'category', 'item_name', 'spec_notes', 'unit', 'reference_price',
@@ -138,8 +138,10 @@ function doPost(e) {
         return jsonOut(handleAddBudgetItem(ctx.ss, Number(payload.project_id), payload.data || {}));
       case 'update_budget_item':
         return jsonOut(handleUpdateBudgetItem(ctx.ss, Number(payload.id), payload.data || {}));
+      case 'reorder_budget_items':
+        return jsonOut(handleReorderRows(ctx.ss, 'budget_items', Number(payload.project_id), payload.ids || []));
       case 'delete_budget_item':
-        return jsonOut(handleDeleteRow(ctx.ss, 'budget_items', Number(payload.id)));
+        return jsonOut(handleDeleteBudgetItem(ctx.ss, Number(payload.id)));
       case 'add_task':
         return jsonOut(handleAddTask(ctx.ss, Number(payload.project_id), payload.data || {}));
       case 'update_task':
@@ -158,6 +160,10 @@ function doPost(e) {
         return jsonOut(handleDeleteReceipt(ctx.ss, Number(payload.id)));
       case 'upload_attachment':
         return jsonOut(handleUploadAttachment(ctx, payload));
+      case 'update_attachment':
+        return jsonOut(handleUpdateAttachment(ctx.ss, Number(payload.id), payload.data || {}));
+      case 'reorder_attachments':
+        return jsonOut(handleReorderRows(ctx.ss, 'quotation_attachments', Number(payload.project_id), payload.ids || []));
       case 'delete_attachment':
         return jsonOut(handleDeleteAttachment(ctx.ss, Number(payload.id)));
       case 'get_file_data':
@@ -691,8 +697,11 @@ function handleGetProject(ss, pid) {
     });
   const at = readTable(ss, 'quotation_attachments')
     .filter(function (x) { return x.project_id === pid; })
-    .sort(function (a, b) { return a.id - b.id; })
+    .sort(function (a, b) { return (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0) || a.id - b.id; })
     .map(function (a) {
+      a.attachment_type = a.attachment_type || 'item';
+      a.budget_item_id = a.budget_item_id ? Number(a.budget_item_id) : null;
+      a.sort_order = Number(a.sort_order) || 0;
       a.url = a.drive_file_id ? 'gdrive://' + a.drive_file_id : '';
       a.drive_url = a.drive_file_id ? 'https://drive.google.com/file/d/' + a.drive_file_id + '/view' : '';
       a.pages = [];
@@ -854,10 +863,15 @@ function handleDeleteProject(ss, pid) {
 }
 
 function handleAddBudgetItem(ss, pid, data) {
+  const existing = readTable(ss, 'budget_items').filter(function (x) { return x.project_id === pid; });
+  let maxSort = 0;
+  existing.forEach(function (x) {
+    maxSort = Math.max(maxSort, Number(x.sort_order) || 0);
+  });
   const item = {
     id: nextId(ss, 'budget_items'),
     project_id: pid,
-    sort_order: Number(data.sort_order || 1),
+    sort_order: data.sort_order !== undefined ? Number(data.sort_order) : (maxSort + 1),
     category: data.category || '101',
     item_name: String(data.item_name || '').trim(),
     spec_notes: data.spec_notes || '',
@@ -867,6 +881,52 @@ function handleAddBudgetItem(ss, pid, data) {
     shipping_cost: Number(data.shipping_cost || 0),
   };
   return insertRow(ss, 'budget_items', item);
+}
+
+function handleDeleteBudgetItem(ss, bid) {
+  // Unlink any attachments referencing this deleted budget item
+  const sh = ss.getSheetByName('quotation_attachments');
+  const cols = TABLES.quotation_attachments;
+  const rows = readTable(ss, 'quotation_attachments');
+  let changed = false;
+  rows.forEach(function (r) {
+    if (Number(r.budget_item_id) === bid) {
+      r.budget_item_id = '';
+      changed = true;
+    }
+  });
+  if (changed && sh && rows.length > 0) {
+    const out = [cols].concat(rows.map(function (r) {
+      return cols.map(function (c) { return r[c] === undefined || r[c] === null ? '' : r[c]; });
+    }));
+    sh.getRange(1, 1, out.length, cols.length).setValues(out);
+  }
+  return handleDeleteRow(ss, 'budget_items', bid);
+}
+
+function handleReorderRows(ss, tableName, pid, ids) {
+  const sh = ss.getSheetByName(tableName);
+  const cols = TABLES[tableName];
+  if (!sh || !cols) return { ok: true };
+  const orderMap = {};
+  (ids || []).forEach(function (id, idx) {
+    orderMap[Number(id)] = idx + 1;
+  });
+  const rows = readTable(ss, tableName);
+  let changed = false;
+  rows.forEach(function (r) {
+    if (Number(r.project_id) === pid && orderMap[Number(r.id)] !== undefined) {
+      r.sort_order = orderMap[Number(r.id)];
+      changed = true;
+    }
+  });
+  if (changed && rows.length > 0) {
+    const out = [cols].concat(rows.map(function (r) {
+      return cols.map(function (c) { return r[c] === undefined || r[c] === null ? '' : r[c]; });
+    }));
+    sh.getRange(1, 1, out.length, cols.length).setValues(out);
+  }
+  return { ok: true };
 }
 
 function handleUpdateBudgetItem(ss, id, data) {
@@ -1018,9 +1078,17 @@ function handleUploadAttachment(ctx, payload) {
   const origName = String(payload.filename || 'document.pdf');
   const title = String(payload.title || origName).trim();
   const mime = String(payload.mime_type || 'application/pdf');
+  const attType = payload.attachment_type === 'design' ? 'design' : 'item';
+  const biId = (attType !== 'design' && payload.budget_item_id) ? Number(payload.budget_item_id) : '';
   const bytes = Utilities.base64Decode(String(payload.base64_data || ''));
   const blob = Utilities.newBlob(bytes, mime, 'P' + pid + '_' + origName);
   const file = ctx.attachmentsFolder.createFile(blob);
+
+  const existing = readTable(ctx.ss, 'quotation_attachments').filter(function (x) { return x.project_id === pid; });
+  let maxSort = 0;
+  existing.forEach(function (x) {
+    maxSort = Math.max(maxSort, Number(x.sort_order) || 0);
+  });
 
   const att = {
     id: nextId(ctx.ss, 'quotation_attachments'),
@@ -1032,12 +1100,35 @@ function handleUploadAttachment(ctx, payload) {
     mime_type: mime,
     file_size: bytes.length,
     uploaded_at: nowIso(),
+    attachment_type: attType,
+    budget_item_id: biId,
+    sort_order: maxSort + 1,
   };
   insertRow(ctx.ss, 'quotation_attachments', att);
+  att.budget_item_id = biId ? Number(biId) : null;
   att.url = 'gdrive://' + att.drive_file_id;
   att.drive_url = 'https://drive.google.com/file/d/' + att.drive_file_id + '/view';
   att.pages = [];
   return att;
+}
+
+function handleUpdateAttachment(ss, id, data) {
+  const updated = updateRowByKey(ss, 'quotation_attachments', 'id', id, function (r) {
+    if (data.title !== undefined) r.title = String(data.title).trim() || r.original_name;
+    if (data.attachment_type !== undefined) {
+      r.attachment_type = data.attachment_type === 'design' ? 'design' : 'item';
+    }
+    if (data.budget_item_id !== undefined) {
+      r.budget_item_id = (r.attachment_type !== 'design' && data.budget_item_id) ? Number(data.budget_item_id) : '';
+    } else if (r.attachment_type === 'design') {
+      r.budget_item_id = '';
+    }
+    if (data.sort_order !== undefined) r.sort_order = Number(data.sort_order);
+    return r;
+  });
+  if (!updated) throw new Error('ไม่พบเอกสารแนบ');
+  updated.budget_item_id = updated.budget_item_id ? Number(updated.budget_item_id) : null;
+  return updated;
 }
 
 function handleDeleteAttachment(ss, aid) {

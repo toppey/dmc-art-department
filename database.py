@@ -208,6 +208,14 @@ def init_db() -> None:
         if "price_note" not in cat_cols:
             conn.execute("ALTER TABLE price_catalog ADD COLUMN price_note TEXT DEFAULT ''")
 
+        att_cols = {r["name"] for r in conn.execute("PRAGMA table_info(quotation_attachments)").fetchall()}
+        if "attachment_type" not in att_cols:
+            conn.execute("ALTER TABLE quotation_attachments ADD COLUMN attachment_type TEXT NOT NULL DEFAULT 'item'")
+        if "budget_item_id" not in att_cols:
+            conn.execute("ALTER TABLE quotation_attachments ADD COLUMN budget_item_id INTEGER")
+        if "sort_order" not in att_cols:
+            conn.execute("ALTER TABLE quotation_attachments ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+
         # Turn off VAT globally since internal studio quotations do not include VAT
         conn.execute("UPDATE projects SET vat_enabled = 0 WHERE vat_enabled != 0")
 
