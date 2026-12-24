@@ -434,6 +434,10 @@ function renderProjectCard(p) {
   const tl = p.timeline_summary;
   const isOver = fin.remaining < 0;
   const tone = getUtilizationTone(fin.utilization_pct);
+  const showProgress =
+    p.status !== 'completed' &&
+    p.status !== 'cancelled' &&
+    (tl.total_tasks || 0) > 0;
 
   return `
     <article class="project-card" data-open-project="${p.id}" role="button" tabindex="0">
@@ -452,15 +456,19 @@ function renderProjectCard(p) {
         <span>📅 ${formatDateThai(p.start_date)} – ${formatDateThai(p.end_date)}</span>
       </div>
 
-      <div class="pcard-progress">
-        <div class="pcard-prog-head">
-          <span>ความคืบหน้าแผนงาน (${tl.done_tasks}/${tl.total_tasks} งาน)</span>
-          <strong>${tl.avg_progress}% ${tl.delayed_tasks > 0 ? `<span class="text-danger">· ล่าช้า ${tl.delayed_tasks}</span>` : ''}</strong>
-        </div>
-        <div class="mini-bar">
-          <div class="mini-bar-fill" style="width:${tl.avg_progress}%"></div>
-        </div>
-      </div>
+      ${
+        showProgress
+          ? `<div class="pcard-progress">
+              <div class="pcard-prog-head">
+                <span>ความคืบหน้าแผนงาน (${tl.done_tasks}/${tl.total_tasks} งาน)</span>
+                <strong>${tl.avg_progress}% ${tl.delayed_tasks > 0 ? `<span class="text-danger">· ล่าช้า ${tl.delayed_tasks}</span>` : ''}</strong>
+              </div>
+              <div class="mini-bar">
+                <div class="mini-bar-fill" style="width:${tl.avg_progress}%"></div>
+              </div>
+            </div>`
+          : ''
+      }
 
       <div class="pcard-finance">
         <div class="pcard-fin-grid">
@@ -499,6 +507,11 @@ function renderProjectWorkspace() {
   const wt = WORK_TYPES[p.work_type] || WORK_TYPES.set_fabrication;
   const fin = p.financials;
   const tl = p.timeline_summary;
+  const isOver = fin.remaining < 0;
+  const showProgress =
+    p.status !== 'completed' &&
+    p.status !== 'cancelled' &&
+    (tl.total_tasks || 0) > 0;
 
   return `
     <div class="workspace-nav">
@@ -541,12 +554,19 @@ function renderProjectWorkspace() {
           </div>
           <div>
             <span>ใช้จ่ายจริง</span>
-            <strong class="${fin.remaining < 0 ? 'text-danger' : ''}">฿${formatBaht(fin.actual_total, 0)}</strong>
+            <strong class="${isOver ? 'text-danger' : ''}">฿${formatBaht(fin.actual_total, 0)}</strong>
           </div>
-          <div>
-            <span>ความคืบหน้า</span>
-            <strong>${tl.avg_progress}%</strong>
-          </div>
+          ${
+            showProgress
+              ? `<div>
+                  <span>ความคืบหน้า</span>
+                  <strong>${tl.avg_progress}%</strong>
+                </div>`
+              : `<div>
+                  <span>${isOver ? 'เกินงบ' : 'คงเหลือ'}</span>
+                  <strong class="${isOver ? 'text-danger' : 'text-ok'}">฿${formatBaht(Math.abs(fin.remaining), 0)}</strong>
+                </div>`
+          }
         </div>
       </div>
     </section>
@@ -558,7 +578,7 @@ function renderProjectWorkspace() {
       </button>
       <button class="tab-btn ${state.activeTab === 'timeline' ? 'active' : ''}" data-tab="timeline">
         <span>📅 แผนจัดทำ &amp; Timeline</span>
-        <span class="tab-pill">${tl.avg_progress}%</span>
+        ${showProgress ? `<span class="tab-pill">${tl.avg_progress}%</span>` : (tl.total_tasks > 0 ? `<span class="tab-pill">${tl.total_tasks}</span>` : '')}
       </button>
       <button class="tab-btn ${state.activeTab === 'expenses' ? 'active' : ''}" data-tab="expenses">
         <span>🧾 บัญชีใช้งบจริง &amp; ใบเสร็จ</span>
