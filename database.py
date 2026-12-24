@@ -202,6 +202,12 @@ def init_db() -> None:
         if "shipping_cost" not in bi_cols:
             conn.execute("ALTER TABLE budget_items ADD COLUMN shipping_cost REAL NOT NULL DEFAULT 0")
 
+        cat_cols = {r["name"] for r in conn.execute("PRAGMA table_info(price_catalog)").fetchall()}
+        if "reference_url" not in cat_cols:
+            conn.execute("ALTER TABLE price_catalog ADD COLUMN reference_url TEXT DEFAULT ''")
+        if "price_note" not in cat_cols:
+            conn.execute("ALTER TABLE price_catalog ADD COLUMN price_note TEXT DEFAULT ''")
+
         # Turn off VAT globally since internal studio quotations do not include VAT
         conn.execute("UPDATE projects SET vat_enabled = 0 WHERE vat_enabled != 0")
 

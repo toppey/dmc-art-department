@@ -2393,6 +2393,44 @@ async function openReceiptLightbox(rec, modalTitle = 'สำเนาใบเ�
 }
 
 // ------------------ Reference Price Catalog Modal ------------------
+function normalizeReferenceUrl(raw) {
+  const txt = String(raw || '').trim();
+  if (!txt) return '';
+  let candidate = txt;
+  if (!/^https?:\/\//i.test(candidate)) {
+    if (/^[a-z0-9.-]+\.[a-z]{2,}(\/|$)/i.test(candidate)) {
+      candidate = `https://${candidate}`;
+    } else {
+      return '';
+    }
+  }
+  try {
+    const u = new URL(candidate);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    return u.href;
+  } catch {
+    return '';
+  }
+}
+
+function getShortHostLabel(url) {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./i, '');
+    return host || 'ลิงก์อ้างอิง';
+  } catch {
+    return 'ลิงก์อ้างอิง';
+  }
+}
+
+function isCatalogPriceStale(updatedAt, maxDays = 180) {
+  const s = String(updatedAt || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const dt = new Date(`${s}T00:00:00`);
+  if (Number.isNaN(dt.getTime())) return false;
+  const diffDays = (Date.now() - dt.getTime()) / (1000 * 60 * 60 * 24);
+  return diffDays >= maxDays;
+}
+
 function openCatalogModal(pickMode = false) {
   let searchQ = '';
   let catFilter = 'all';
@@ -2402,7 +2440,7 @@ function openCatalogModal(pickMode = false) {
       if (catFilter !== 'all' && c.category !== catFilter) return false;
       if (searchQ.trim()) {
         const q = searchQ.trim().toLowerCase();
-        const hay = `${c.item_name} ${c.spec_notes} ${c.supplier} ${c.unit}`.toLowerCase();
+        const hay = `${c.item_name} ${c.spec_notes || ''} ${c.supplier || ''} ${c.unit || ''} ${c.price_note || ''} ${c.reference_url || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -2412,6 +2450,9 @@ function openCatalogModal(pickMode = false) {
       ? items
           .map((c) => {
             const cat = CATEGORIES[c.category] || { label: c.category, color: '#64748b' };
+            const safeUrl = normalizeReferenceUrl(c.reference_url);
+            const updatedStr = c.updated_at ? formatDateThai(String(c.updated_at)) : '';
+            const stale = isCatalogPriceStale(c.updated_at);
             return `
               <div class="catalog-row">
                 <div class="catalog-main">
@@ -2420,10 +2461,32 @@ function openCatalogModal(pickMode = false) {
                     <strong>${esc(c.item_name)}</strong>
                     <span class="badge-xs" style="color:${cat.color};background:${cat.color}18">${esc(cat.label)}</span>
                   </div>
-                  <div class="catalog-sub">
-                    ${c.spec_notes ? `${esc(c.spec_notes)}` : ''}
-                    ${c.supplier ? `${c.spec_notes ? ' · ' : ''}ร้านอ้างอิง: ${esc(c.supplier)}` : ''}
-                  </div>
+                  ${
+                    c.spec_notes || c.supplier
+                      ? `<div class="catalog-sub">
+                          ${c.spec_notes ? `${esc(c.spec_notes)}` : ''}
+                          ${c.supplier ? `${c.spec_notes ? ' · ' : ''}ร้านอ้างอิง: ${esc(c.supplier)}` : ''}
+                        </div>`
+                      : ''
+                  }
+                  ${
+                    c.price_note
+                      ? `<div class="catalog-note">📝 ${esc(c.price_note)}</div>`
+                      : ''
+                  }
+                  ${
+                    updatedStr || safeUrl
+                      ? `<div class="catalog-meta-row">
+                          ${updatedStr ? `<span class="catalog-date">🕒 อัปเดตราคา: ${esc(updatedStr)}</span>` : ''}
+                          ${stale ? `<span class="catalog-stale-pill" title="ราคานี้อัปเดตมานานกว่า 6 เดือน ควรตรวจสอบราคาปัจจุบัน">⚠️ นานกว่า 6 เดือน</span>` : ''}
+                          ${
+                            safeUrl
+                              ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="catalog-link-chip" title="${esc(safeUrl)}">🔗 ${esc(getShortHostLabel(safeUrl))}</a>`
+                              : ''
+                          }
+                        </div>`
+                      : ''
+                  }
                 </div>
                 <div class="catalog-right">
                   <div class="catalog-price">฿${formatBaht(c.reference_price, 0)} <span>/ ${esc(c.unit)}</span></div>
@@ -2431,9 +2494,11 @@ function openCatalogModal(pickMode = false) {
                     ${
                       pickMode
                         ? `<input type="number" min="0.1" step="any" value="1" class="input input-qty-mini" data-pick-qty="${c.id}" aria-label="จำนวน" />
-                           <button type="button" class="btn btn-primary btn-sm" data-pick-cat="${c.id}">+ เพิ่ม</button>`
-                        : `<button type="button" class="btn-ico" data-edit-cat="${c.id}" title="แก้ไข">✏️</button>
-                           <button type="button" class="btn-ico" data-del-cat="${c.id}" title="ลบ">🗑️</button>`
+                           <button type="button" class="btn btn-primary btn-sm" data-pick-cat="${c.id}">+ เพิ่ม</button>
+                           <button type="button" class="btn-ico catalog-btn-ico" data-edit-cat="${c.id}" title="แก้ไขราคากลาง">✏️</button>
+                           <button type="button" class="btn-ico catalog-btn-ico" data-del-cat="${c.id}" title="ลบออกจากคลัง">🗑️</button>`
+                        : `<button type="button" class="btn btn-outline btn-xs" data-edit-cat="${c.id}" title="แก้ไขราคากลาง">✏️ แก้ไข</button>
+                           <button type="button" class="btn btn-outline btn-xs btn-danger-outline" data-del-cat="${c.id}" title="ลบออกจากคลัง">🗑️ ลบ</button>`
                     }
                   </div>
                 </div>
@@ -2486,7 +2551,9 @@ function openCatalogModal(pickMode = false) {
     document.querySelectorAll('[data-del-cat]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const cid = parseInt(btn.dataset.delCat, 10);
-        if (!confirm('ต้องการลบรายการนี้ออกจากคลังราคากลางหรือไม่?')) return;
+        const target = state.catalog.find((c) => c.id === cid);
+        const label = target ? `"${target.item_name}"` : 'รายการนี้';
+        if (!confirm(`ต้องการลบ ${label} ออกจากคลังราคากลางหรือไม่?`)) return;
         try {
           await api.deleteCatalogItem(cid);
           await refreshCatalog();
@@ -2501,7 +2568,7 @@ function openCatalogModal(pickMode = false) {
 
   const html = `
     <div class="catalog-toolbar">
-      <input type="search" id="catalog-search-input" class="input" placeholder="ค้นหาวัสดุ, อุปกรณ์, สเปค, ร้านค้า..." />
+      <input type="search" id="catalog-search-input" class="input" placeholder="ค้นหาวัสดุ, อุปกรณ์, สเปค, ร้านค้า, โน๊ตราคา..." />
       <select id="catalog-cat-select" class="input input-sm">
         <option value="all">ทุกหมวด (101–104)</option>
         ${Object.entries(CATEGORIES)
@@ -2540,8 +2607,18 @@ function openCatalogModal(pickMode = false) {
 
 function openCatalogItemFormModal(item, onBack) {
   const isEdit = Boolean(item);
+  const lastUpdatedText = item?.updated_at ? formatDateThai(String(item.updated_at)) : '';
   const html = `
     <form id="catalog-item-form" class="form-grid">
+      ${
+        isEdit && lastUpdatedText
+          ? `<div class="field field-full">
+              <div class="catalog-updated-banner">
+                🕒 อัปเดตราคาล่าสุดเมื่อ <strong>${esc(lastUpdatedText)}</strong> · ระบบจะบันทึกวันที่วันนี้อัตโนมัติเมื่อกดบันทึกการแก้ไข
+              </div>
+            </div>`
+          : ''
+      }
       <div class="field field-full">
         <label>ชื่อวัสดุ / อุปกรณ์ / รายการงาน *</label>
         <input class="input" name="item_name" required placeholder="เช่น ไม้อัดยาง 15 มม., เทปผ้า Gaffer Tape" value="${esc(item?.item_name || '')}" />
@@ -2564,11 +2641,19 @@ function openCatalogItemFormModal(item, onBack) {
       </div>
       <div class="field">
         <label>ร้านค้า / แหล่งอ้างอิงราคา</label>
-        <input class="input" name="supplier" placeholder="เช่น ไทวัสดุ, ร้านแสงไทย" value="${esc(item?.supplier || '')}" />
+        <input class="input" name="supplier" placeholder="เช่น ไทวัสดุ, Shopee, ร้านแสงไทย" value="${esc(item?.supplier || '')}" />
       </div>
       <div class="field field-full">
         <label>สเปค / ขนาด / รายละเอียด</label>
         <input class="input" name="spec_notes" placeholder="เช่น ขนาด 122x244 ซม. เกรด A" value="${esc(item?.spec_notes || '')}" />
+      </div>
+      <div class="field field-full">
+        <label>ลิงก์อ้างอิงสินค้า / ร้านค้า (URL)</label>
+        <input type="text" inputmode="url" class="input" name="reference_url" placeholder="https://... (เช่น ลิงก์ Shopee, Lazada, HomePro หรือเว็บร้านค้า)" value="${esc(item?.reference_url || '')}" />
+      </div>
+      <div class="field field-full">
+        <label>โน๊ต / หมายเหตุราคา</label>
+        <input class="input" name="price_note" placeholder="เช่น ยังไม่รวมค่าส่ง, ราคาส่งเมื่อซื้อ 10 ชิ้นขึ้นไป, ใบเสนอราคาเดิม" value="${esc(item?.price_note || '')}" />
       </div>
       <div class="form-actions field-full">
         <button type="button" class="btn btn-outline" id="btn-cancel-cat-form">ย้อนกลับ</button>
@@ -2584,6 +2669,12 @@ function openCatalogItemFormModal(item, onBack) {
     document.getElementById('catalog-item-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      const rawUrl = String(fd.get('reference_url') || '').trim();
+      const cleanUrl = rawUrl ? normalizeReferenceUrl(rawUrl) : '';
+      if (rawUrl && !cleanUrl) {
+        showToast('รูปแบบลิงก์ไม่ถูกต้อง กรุณากรอกขึ้นต้นด้วย https:// หรือชื่อเว็บไซต์', 'error');
+        return;
+      }
       const payload = {
         item_name: fd.get('item_name'),
         category: fd.get('category'),
@@ -2591,11 +2682,13 @@ function openCatalogItemFormModal(item, onBack) {
         reference_price: parseFloat(fd.get('reference_price') || '0'),
         supplier: fd.get('supplier') || '',
         spec_notes: fd.get('spec_notes') || '',
+        reference_url: cleanUrl,
+        price_note: String(fd.get('price_note') || '').trim(),
       };
       try {
         if (isEdit) {
           await api.updateCatalogItem(item.id, payload);
-          showToast('แก้ไขราคากลางเรียบร้อย');
+          showToast('อัปเดตราคากลางและวันที่ล่าสุดเรียบร้อย');
         } else {
           await api.createCatalogItem(payload);
           showToast('เพิ่มลงคลังราคากลางเรียบร้อย');

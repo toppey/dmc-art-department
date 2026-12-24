@@ -985,8 +985,8 @@ class ArtDeptHandler(BaseHTTPRequestHandler):
                 try:
                     cur = conn.execute(
                         """
-                        INSERT INTO price_catalog (category, item_name, spec_notes, unit, reference_price, supplier, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO price_catalog (category, item_name, spec_notes, unit, reference_price, supplier, reference_url, price_note, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             payload.get("category") or "101",
@@ -995,6 +995,8 @@ class ArtDeptHandler(BaseHTTPRequestHandler):
                             payload.get("unit") or "ชุด",
                             float(payload.get("reference_price") or 0),
                             payload.get("supplier") or "",
+                            (payload.get("reference_url") or "").strip(),
+                            (payload.get("price_note") or "").strip(),
                             now_iso(),
                         ),
                     )
@@ -1256,7 +1258,7 @@ class ArtDeptHandler(BaseHTTPRequestHandler):
                     conn.execute(
                         """
                         UPDATE price_catalog
-                        SET category = ?, item_name = ?, spec_notes = ?, unit = ?, reference_price = ?, supplier = ?, updated_at = ?
+                        SET category = ?, item_name = ?, spec_notes = ?, unit = ?, reference_price = ?, supplier = ?, reference_url = ?, price_note = ?, updated_at = ?
                         WHERE id = ?
                         """,
                         (
@@ -1266,6 +1268,8 @@ class ArtDeptHandler(BaseHTTPRequestHandler):
                             payload.get("unit", row["unit"]),
                             float(payload.get("reference_price", row["reference_price"])),
                             payload.get("supplier", row["supplier"]),
+                            (payload.get("reference_url", row["reference_url"] or "") or "").strip(),
+                            (payload.get("price_note", row["price_note"] or "") or "").strip(),
                             now_iso(),
                             cid,
                         ),

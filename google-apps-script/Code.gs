@@ -54,7 +54,7 @@ const TABLES = {
   ],
   price_catalog: [
     'id', 'category', 'item_name', 'spec_notes', 'unit', 'reference_price',
-    'supplier', 'updated_at',
+    'supplier', 'updated_at', 'reference_url', 'price_note',
   ],
 };
 
@@ -228,14 +228,17 @@ function ensureDatabase() {
     props.setProperty('SPREADSHEET_ID', ss.getId());
   }
 
-  // Ensure all sheets and header rows exist
+  // Ensure all sheets and header rows exist (and append any newly added columns automatically)
   Object.keys(TABLES).forEach(function (name) {
     let sh = ss.getSheetByName(name);
+    const cols = TABLES[name];
     if (!sh) {
       sh = ss.insertSheet(name);
-      sh.appendRow(TABLES[name]);
+      sh.appendRow(cols);
     } else if (sh.getLastRow() === 0) {
-      sh.appendRow(TABLES[name]);
+      sh.appendRow(cols);
+    } else if (sh.getLastColumn() < cols.length) {
+      sh.getRange(1, 1, 1, cols.length).setValues([cols]);
     }
   });
   const defaultSheet = ss.getSheetByName('Sheet1') || ss.getSheetByName('ชีต1');
@@ -1070,14 +1073,16 @@ function handleCreateCatalogItem(ss, payload) {
     reference_price: Number(payload.reference_price || 0),
     supplier: payload.supplier || '',
     updated_at: nowIso(),
+    reference_url: String(payload.reference_url || '').trim(),
+    price_note: String(payload.price_note || '').trim(),
   };
   return insertRow(ss, 'price_catalog', item);
 }
 
 function handleUpdateCatalogItem(ss, id, data) {
   const updated = updateRowByKey(ss, 'price_catalog', 'id', id, function (r) {
-    ['category', 'item_name', 'spec_notes', 'unit', 'supplier'].forEach(function (k) {
-      if (data[k] !== undefined) r[k] = String(data[k]);
+    ['category', 'item_name', 'spec_notes', 'unit', 'supplier', 'reference_url', 'price_note'].forEach(function (k) {
+      if (data[k] !== undefined) r[k] = String(data[k]).trim();
     });
     if (data.reference_price !== undefined) r.reference_price = Number(data.reference_price);
     r.updated_at = nowIso();
